@@ -26,24 +26,10 @@ shared_mount() {
 	}' /proc/self/mountinfo
 }
 
-link_state() {
-	local interface="$1" dir="/sys/class/net/$1" key value
-	[ -d "$dir" ] || { printf '%s missing\n' "$interface"; return; }
-	printf '%s\n' "$interface"
-	for key in ifindex flags operstate carrier speed duplex carrier_changes statistics/rx_packets statistics/tx_packets; do
-		value=$(cat "$dir/$key" 2>/dev/null) || value=unavailable
-		printf '  %s=%s\n' "$key" "$value"
-	done
-	if [ "$interface" = eth0 ] || [ "$interface" = eth1 ]; then
-		value=$(readlink "$dir/phydev" 2>/dev/null) || value=unavailable
-		printf '  phydev=%s\n' "${value##*/}"
-	fi
-}
-
 rpc_state() {
 	local object="$1" result rc=0 query value
 	shift
-	result=$(ubus -t 2 call "$object" "$1" '{}' 2>/dev/null) || rc=$?
+	result=$(/usr/bin/timeout -k 1 3 ubus -t 2 call "$object" "$1" '{}' 2>/dev/null) || rc=$?
 	shift
 	printf '%s rc=%s\n' "$object" "$rc"
 	[ "$rc" = 0 ] || return 0
@@ -54,21 +40,9 @@ rpc_state() {
 }
 
 sample() {
-	local interface path
+	local interface path daemon md_boot
 	printf '\n=== sample uptime=%s ===\n' "$(cut -d' ' -f1 /proc/uptime)"
-	printf 'LAN2=eth0 LAN1/WAN=eth1. MAC carrier can be fixed-link.\n'
-	for interface in eth0 eth1 br-lan ra0 rai0; do link_state "$interface"; done
-	for path in /sys/bus/mdio_bus/devices/*/phy_id; do
-		[ -r "$path" ] || continue
-		printf 'mdio %s phy_id=%s\n' "$(basename "${path%/*}")" "$(cat "$path" 2>/dev/null || echo unavailable)"
-	done
-	for path in /sys/class/net/br-lan/brif/* /sys/class/ieee80211/phy* /sys/class/udc/*; do
-		[ -e "$path" ] && printf 'present %s\n' "$path"
-	done
-	[ ! -e /tmp/lg6851f-vendor618-ready ] || printf 'vendor618-ready marker present\n'
-	rpc_state network.interface.lan status '@.up' '@.pending' '@.device' '@.l3_device'
-	rpc_state network.wireless status '@.radio0.up' '@.radio0.pending' '@.radio1.up' '@.radio1.pending'
-	rpc_state hostapd status '@.interfaces.*.running'
+	# Carrier and link settings can wait for RTNL and block the whole report.
 	printf '=== vendor618 startup stages ===\n'
 	if [ -r /tmp/lg6851f-vendor618-boot.log ]; then
 		awk '/^(BEGIN |STAGE |MODULES_LOADED |END |BLOCKED:|WO readiness)/ {print substr($0,1,240)}' \
@@ -76,10 +50,43 @@ sample() {
 	else
 		printf 'startup log unavailable\n'
 	fi
-	printf '=== selected network events ===\n'
-	dmesg 2>/dev/null | awk '/mtk_soc_eth|yt8821|eth[01]:|br-lan:|MDIO|phylink|wo(cpu| firmware)|WO FW DL|netsys swdvfs/ {print substr($0,1,240)}' | tail -35
+	[ ! -e /tmp/lg6851f-vendor618-ready ] || printf 'vendor618-ready marker present\n'
+	for path in /sys/class/ieee80211/phy* /sys/class/net/ccmni*; do
+		[ ! -e "$path" ] || printf 'present %s\n' "$path"
+	done
+	for interface in ra0 rai0; do
+		if [ -d "/sys/class/net/$interface" ]; then
+			printf '%s present\n' "$interface"
+		else
+			printf '%s missing\n' "$interface"
+		fi
+		rpc_state "hostapd.$interface" get_status '@.status' '@.freq'
+	done
+	rpc_state network.wireless status '@.radio0.up' '@.radio0.pending' '@.radio0.retry_setup_failed' \
+		'@.radio1.up' '@.radio1.pending' '@.radio1.retry_setup_failed'
+
+	printf '=== cellular startup ===\n'
+	md_boot=$(/usr/bin/timeout -k 1 2 cat /sys/kernel/ccci/boot 2>/dev/null |
+		awk 'match($0, /^md1:[0-9]+/) {print substr($0,1,RLENGTH); exit}')
+	printf 'ccci_boot=%s\n' "${md_boot:-unavailable}"
+	[ ! -e /dev/ttyCMIPC6 ] || printf 'ttyCMIPC6 present\n'
+	for daemon in netifd ql_powerd ccci_fsd ccci_mdinit ccci_rpcd_com mtk_netagent scd ql_netd ql_ril_service atcid; do
+		if pidof "$daemon" >/dev/null 2>&1; then
+			printf '%s running\n' "$daemon"
+		else
+			printf '%s absent\n' "$daemon"
+		fi
+	done
+	rpc_state network.interface.modem5g status '@.up' '@.pending' '@.available' '@.l3_device'
+	if [ -r /tmp/lg6851f-modem-status.state ]; then
+		awk '/^SIM=MIPC_SIM_STATUS_[A-Z_0-9]+$|^RAT=(4G|5G|UNKNOWN)$|^REGISTERED=(YES|NO)$/ {print}' \
+			/tmp/lg6851f-modem-status.state 2>/dev/null || :
+	fi
+	printf '=== selected wireless and cellular events ===\n'
+	/usr/bin/timeout -k 1 3 dmesg 2>/dev/null |
+		awk 'tolower($0) ~ /wo(cpu| firmware)|wo fw dl|data path modem|ccci.*(ready|timeout|failed)/ {print substr($0,1,240)}' | tail -35
 	/usr/bin/timeout -k 1 3 logread 2>/dev/null |
-		awk '/lg6851f-(public|vendor618)|netifd.*(eth[01]|br-lan|radio[01]|VENDOR_)|hostapd.*(AP-ENABLED|AP-DISABLED|failed)/ {print substr($0,1,240)}' | tail -35
+		awk '/lg6851f-(public|vendor618)|vendor618:|netifd.*(radio[01]|VENDOR_)|hostapd.*(AP-ENABLED|AP-DISABLED|failed)|Wait for official modem chain:|Official modem userspace chain (ready|timeout)/ {print substr($0,1,240)}' | tail -35
 }
 
 # Wait for the normal storage service. Never mount or repair a filesystem here.
@@ -113,7 +120,7 @@ for delay in 0 15 30 30 45; do
 		head -c 131072 "$report" > "$tmp"
 	else
 		{
-			printf 'diagnostic_version=1\nboot_id=%s\n' "$boot_id"
+			printf 'diagnostic_version=2\nboot_id=%s\n' "$boot_id"
 			printf 'firmware_id=%s\n' "$(cat /etc/mt6990-firmware-id 2>/dev/null || echo unavailable)"
 			tr ' ' '\n' </proc/cmdline | grep -E '^(bootslot|root)=' || true
 		} > "$tmp"

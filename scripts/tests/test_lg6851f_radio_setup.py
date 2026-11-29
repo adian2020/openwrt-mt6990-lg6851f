@@ -8,6 +8,7 @@ import unittest
 
 ROOT=pathlib.Path(__file__).resolve().parents[2]
 PROTO=ROOT/'package/vendor/lg6851f-modem-chain-only/files/lib/netifd/proto/ql_datacall.sh'
+IMAGE_PROTO=ROOT/'files/lib/netifd/proto/ql_datacall.sh'
 
 
 class RadioSetupOrderTest(unittest.TestCase):
@@ -45,10 +46,10 @@ exit 0
 
 
 class AutoAPNContinueTest(unittest.TestCase):
-    def run_apn(self, configured='46002', valid='0'):
+    def run_apn(self, configured='46002', valid='0', sim_plmn='460011', sim_apn='ctnet'):
         with tempfile.TemporaryDirectory() as name:
             root=pathlib.Path(name)
-            (root/'proto').write_text(PROTO.read_text())
+            (root/'proto').write_text((IMAGE_PROTO if IMAGE_PROTO.is_file() else PROTO).read_text())
             script='''
 INCLUDE_ONLY=1
 . "$TEST_DIR/proto"
@@ -56,7 +57,7 @@ mipc_wan_cli() { echo '{}'; }
 json_load() { return "$TEST_JSON_STATUS"; }
 json_get_var() {
  case "$2" in
- apn|iaapn) value=ctnet;; plmn) value=460011;; protocol|roaming_protocol|iaprotocol|iaroaming_protocol) value=3;; auth_type) value=0;; *) value='';;
+ apn|iaapn) value=$TEST_SIM_APN;; plmn) value=$TEST_SIM_PLMN;; protocol|roaming_protocol|iaprotocol|iaroaming_protocol) value=3;; auth_type) value=0;; *) value='';;
  esac
  export "$1=$value"
 }
@@ -67,15 +68,17 @@ check_auto_apn_prov "$plmn" modem5g
 rc=$?
 printf '%s\\n' "$rc" "$apn" "$plmn" "$iptype" "$iaapn" "$dataroaming" > "$TEST_DIR/state"
 '''
-            result=subprocess.run(['sh','-c',script],env=dict(os.environ,TEST_DIR=name,TEST_CONFIGURED=configured,TEST_JSON_STATUS=valid),text=True,capture_output=True,timeout=5)
+            env = dict(os.environ, TEST_DIR=name, TEST_CONFIGURED=configured, TEST_JSON_STATUS=valid,
+                       TEST_SIM_PLMN=sim_plmn, TEST_SIM_APN=sim_apn)
+            result=subprocess.run(['sh','-c',script],env=env,text=True,capture_output=True,timeout=5)
             self.assertEqual(result.returncode,0,result.stderr)
             calls=(root/'uci-calls').read_text() if (root/'uci-calls').exists() else ''
             return (root/'state').read_text().splitlines(),calls
 
     def test_changed_sim_continues_same_setup_with_detected_apn(self):
-        state,calls=self.run_apn()
-        self.assertEqual(state,['0','ctnet','460011','3','ctnet','0'])
-        self.assertIn('set network.modem5g.plmn=460011',calls)
+        state,calls=self.run_apn(sim_plmn='460001', sim_apn='3gnet')
+        self.assertEqual(state,['0','3gnet','460001','3','3gnet','0'])
+        self.assertIn('set network.modem5g.plmn=460001',calls)
         self.assertNotIn('dataroaming=',calls)
 
     def test_same_sim_normalized_does_not_overwrite_manual_apn(self):

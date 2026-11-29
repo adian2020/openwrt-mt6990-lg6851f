@@ -32,16 +32,26 @@ class NetworkDiagnosticsTest(unittest.TestCase):
         self.write('proc/uptime', '45.20 65.32\n')
         self.write('proc/cmdline', 'bootslot=b root=/dev/mmcblk0p39\n')
         self.write('etc/mt6990-firmware-id', 'a' * 40 + '\n')
-        self.write('sys/class/net/eth0/carrier', '1\n')
+        carrier = self.root / 'sys/class/net/eth0/carrier'
+        carrier.parent.mkdir(parents=True)
+        os.mkfifo(carrier)
+        self.write('sys/kernel/ccci/boot', 'md1:4\n')
+        self.write('dev/ttyCMIPC6', '')
+        self.write('tmp/lg6851f-modem-status.state',
+                   'SIM=MIPC_SIM_STATUS_COMPLETE_READY\nRAT=5G\nREGISTERED=YES\nAPN=private-fixture\n')
         self.write('tmp/lg6851f-vendor618-boot.log', 'STAGE load mt7990\nconfiguration-key\n')
         self.set_mount('rw', 'rw')
         for command, body in {
-            'sleep': ':', 'sync': ':', 'dmesg': 'echo "eth0: fixture link event"',
+            'sleep': ':', 'sync': ':', 'dmesg': 'echo "CCCI: md1 ready"',
             'logread': ':', 'jsonfilter': 'echo true',
-            'ubus': 'case "$*" in *" status "*) echo "{secret:fake-password}";; *) exit 97;; esac',
+            'pidof': '[ "$1" = ql_ril_service ]',
+            'ubus': ('case "$*" in *"network.wireless status "*|*"network.interface.modem5g status "*|'
+                     '*"hostapd.ra0 get_status "*|*"hostapd.rai0 get_status "*) '
+                     'echo "{secret:fake-password}";; *) exit 97;; esac'),
         }.items():
             self.write('bin/' + command, '#!/bin/sh\n' + body + '\n').chmod(0o755)
-        source = re.sub(r'/(?:proc|sys|etc|tmp)/', lambda match: str(self.root) + match[0], SCRIPT.read_text())
+        source = re.sub(r'/(?:proc|sys|etc|tmp|dev)/(?!null\b)',
+                        lambda match: str(self.root) + match[0], SCRIPT.read_text())
         self.script = self.write('sampler', source)
 
     def write(self, name, data):
@@ -55,7 +65,7 @@ class NetworkDiagnosticsTest(unittest.TestCase):
                    f'42 22 259:14 / {self.shared} {options} - ext4 /dev/alias {super_options}\n')
 
     def run_sampler(self):
-        return subprocess.run(['sh', self.script], capture_output=True, text=True,
+        return subprocess.run(['sh', self.script], capture_output=True, text=True, timeout=10,
                               env=dict(os.environ, PATH=f'{self.root}/bin:' + os.environ['PATH']))
 
     def test_records_five_samples_without_exposing_configuration_and_keeps_eight_boots(self):
@@ -66,11 +76,15 @@ class NetworkDiagnosticsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         record = self.report.read_text()
         self.assertEqual(record.count('=== sample uptime='), 5)
-        for text in ('bootslot=b', 'root=/dev/mmcblk0p39', 'carrier=1', 'phydev=unavailable',
-                     'network.wireless rc=0', 'STAGE load mt7990', 'eth0: fixture link event'):
+        for text in ('diagnostic_version=2', 'bootslot=b', 'root=/dev/mmcblk0p39',
+                     'hostapd.ra0 rc=0', 'hostapd.rai0 rc=0', 'network.wireless rc=0',
+                     'network.interface.modem5g rc=0', 'STAGE load mt7990', 'CCCI: md1 ready',
+                     'ccci_boot=md1:4', 'ttyCMIPC6 present', 'ql_ril_service running',
+                     'SIM=MIPC_SIM_STATUS_COMPLETE_READY', 'RAT=5G', 'REGISTERED=YES'):
             self.assertIn(text, record)
         self.assertNotIn('configuration-key', record)
         self.assertNotIn('fake-password', record)
+        self.assertNotIn('private-fixture', record)
         self.assertEqual(len(list(self.archive.glob('boot-*.txt'))), 8)
         self.assertEqual(self.report.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.run_sampler().returncode, 0)

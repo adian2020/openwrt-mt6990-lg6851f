@@ -2,7 +2,10 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=lg6851f-modem-chain-only
 PKG_VERSION:=0.6
-PKG_RELEASE:=2
+PKG_RELEASE:=3
+
+MODEM_PROTO:=$(TOPDIR)/files/lib/netifd/proto/ql_datacall.sh
+PKG_FILE_DEPENDS:=$(MODEM_PROTO)
 
 include $(INCLUDE_DIR)/package.mk
 
@@ -29,6 +32,8 @@ endef
 
 define Package/lg6851f-modem-chain-only/install
 	$(CP) ./files/* $(1)/
+	# Use the same board-adapted protocol in the APK and image overlay.
+	$(INSTALL_BIN) $(MODEM_PROTO) $(1)/lib/netifd/proto/ql_datacall.sh
 	# The official sample_nw binary is only reachable through the validated,
 	# user-triggered modem-lock wrapper.  Keep the old polling wrapper absent.
 	rm -f $(1)/usr/bin/lg6851f-modem-band

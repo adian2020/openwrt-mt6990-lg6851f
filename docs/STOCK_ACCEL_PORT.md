@@ -116,13 +116,19 @@ python3 scripts/lg6851f-build-pro-wireless.py \
 
 实验版 `47946d5` 的两份 B 槽报告均已进入用户态，分别在约 30.5 秒和 46.1 秒记录到两个无线 PHY。成品曾把 WO 就绪日志检查放在 AP 交接前。离线复现中，就绪记录少于两条时脚本在请求启动 AP 前退出。实验镜像恢复 Pro 的先交接、后检查顺序，并记录 WO 就绪日志计数。LAN2 的实际丢链路原因仍待实机取证。恢复后 LAN2 正常的 `8632af1` 也出现过 `netsys swdvfs: ack(1) timeout`。
 
-诊断服务在后台等待已挂载的共享 P46，然后在两分钟内采集五次 LAN2、LAN1/WAN、网桥、无线和 USB 控制器状态。报告保存无线启动阶段、只读的 netifd 和 hostapd 状态以及精选的网络日志。以太网 MAC 的固定链路载波可能一直显示已连接。外置 PHY 以已绑定的内核设备信息和电脑网卡的实际连接状态核对。
+初版诊断服务在后台等待已挂载的共享 P46，然后分五次采集 LAN2、LAN1/WAN、网桥、无线和 USB 控制器状态。报告保存无线启动阶段、只读的 netifd 和 hostapd 状态以及精选的网络日志。以太网 MAC 的固定链路载波可能一直显示已连接。外置 PHY 以已绑定的内核设备信息和电脑网卡的实际连接状态核对。
 
 报告存放在 P46 的 `lg6851f-pro-network-diag/boot-<启动ID>.txt`，最多八次启动。恢复到旧固件后可直接经 `/overlay/lg6851f-pro-network-diag/` 或实际 P46 挂载点读取。该目录独立于网页升级清理的运行日志和崩溃目录。采样只读网络与内核状态，使用系统已经挂载的 P46，不操作 A/B 控制状态。
 
 实验版 `078b7c2` 的 B 槽报告确认，厂商无线模块约在 46 秒加载完成，随后 `ubus call network.wireless up` 立刻返回 `4`（对象不存在）。到约 148 秒仍未出现 `br-lan`、`network.interface.lan` 或 `network.wireless`。用同一成品中的 ARM64 `netifd`、`ucode`、`ubusd` 和无线脚本离线复现了两个对象都未注册。驱动描述脚本能输出有效 JSON，但 `f.read("line")` 到文件尾返回 `null` 时未必设置文件错误，原 `while (!f.error())` 因此可能一直循环。[诊断镜像](https://github.com/adian2020/openwrt-mt6990-lg6851f/actions/runs/46158180826)
 
 修复按读取结果结束循环，保留所有有效驱动描述的解析，并由镜像流程核对打包后的 `utils.uc`。修复后，同一套 ARM64 程序在隔离环境的最小 LAN 配置下能注册两个对象，`status` 可读到双频无线和 LAN 状态。实机仍需验证 LAN2 实际链路、网桥通行与双频热点。报告里的 `eth0` 固定链路载波只能说明 MAC 侧状态。
+
+`ae1ac73` 的 B 槽正式报告写到 41.70 秒。同一次启动保留的临时文件在 72.21 秒刚写完 `operstate`。初版下一步读取 `carrier`，在 Linux 6.18.44 中该属性会等待 RTNL，因此采样中断是可能的网络锁等待线索。锁的持有者、双频驱动加载和蜂窝拨号状态仍须从该次启动的运行日志核对。[Linux 读取实现](https://github.com/gregkh/linux/blob/v6.18.44/net/core/net-sysfs.c)
+
+第二版采样集中记录双频启动与蜂窝就绪。读取 `hostapd.ra0` 和 `hostapd.rai0` 的 `get_status`，采集 netifd 无线状态、CCCI 模组就绪、拨号接口及受限的 SIM 和注册状态。离线把旧载波读取目标替换成无人写入的 FIFO，验证全部五次采样都能完成。
+
+同次启动的运行日志确认了蜂窝拨号回归。模组服务就绪且射频已开启，旧配置与当前 SIM 属于不同 PLMN。Pro 运行层的 `ql_datacall.sh` 提交 SIM 的 APN 后触发 `APN_CHANGE` 并退出。netifd 重新执行 setup 时仍传入旧 PLMN，约每秒重复一次。恢复 `8632af1` 中已使用的处理，将已识别的参数应用于本次 setup 并继续拨号，保留已有漫游设置。镜像覆盖层和同批 `lg6851f-modem-chain-only` APK 由同一份脚本安装。真实 UCI 和 jshn 的离线对照复现了旧退出路径，修复后到达调用 SDK 拨号前的配置阶段，验证了不同 SIM、空 PLMN、同 SIM 自定义 APN 和关闭自动配置。热点仍需同次启动较早的驱动和 hostapd 日志。
 
 ## 实验构建耗时与缓存
 

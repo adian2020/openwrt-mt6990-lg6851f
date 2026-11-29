@@ -84,6 +84,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/tests/test_lg6851f_pro_network_diag.py
+          python3 scripts/tests/test_lg6851f_radio_setup.py AutoAPNContinueTest
           cp .config "$RUNNER_TEMP/lg6851f.config"
           ./scripts/feeds update -a
           cp "$RUNNER_TEMP/lg6851f.config" .config
@@ -232,6 +233,7 @@ jobs:
           done
           unsquashfs -cat "$rootfs" usr/sbin/lg6851f-hostapd | cmp - pro-wireless-verified/lg6851f-hostapd
           unsquashfs -cat "$rootfs" lib/netifd/utils.uc | cmp - package/network/config/netifd/files/lib/netifd/utils.uc
+          unsquashfs -cat "$rootfs" lib/netifd/proto/ql_datacall.sh | cmp - files/lib/netifd/proto/ql_datacall.sh
           for runtime in etc/config/wireless etc/init.d/lg6851f-vendor618-prepare \
                          etc/init.d/lg6851f-pro-network-diag usr/sbin/lg6851f-pro-network-diag \
                          usr/sbin/lg6851f-vendor618-start usr/sbin/lg6851f-prepare-vendor-wireless \
