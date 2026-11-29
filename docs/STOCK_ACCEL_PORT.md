@@ -123,3 +123,9 @@ python3 scripts/lg6851f-build-pro-wireless.py \
 实验版 `078b7c2` 的 B 槽报告确认，厂商无线模块约在 46 秒加载完成，随后 `ubus call network.wireless up` 立刻返回 `4`（对象不存在）。到约 148 秒仍未出现 `br-lan`、`network.interface.lan` 或 `network.wireless`。用同一成品中的 ARM64 `netifd`、`ucode`、`ubusd` 和无线脚本离线复现了两个对象都未注册。驱动描述脚本能输出有效 JSON，但 `f.read("line")` 到文件尾返回 `null` 时未必设置文件错误，原 `while (!f.error())` 因此可能一直循环。[诊断镜像](https://github.com/adian2020/openwrt-mt6990-lg6851f/actions/runs/46158180826)
 
 修复按读取结果结束循环，保留所有有效驱动描述的解析，并由镜像流程核对打包后的 `utils.uc`。修复后，同一套 ARM64 程序在隔离环境的最小 LAN 配置下能注册两个对象，`status` 可读到双频无线和 LAN 状态。实机仍需验证 LAN2 实际链路、网桥通行与双频热点。报告里的 `eth0` 固定链路载波只能说明 MAC 侧状态。
+
+## 实验构建耗时与缓存
+
+成功运行 `46158180826` 的构建任务耗时 2 小时 6 分钟。宿主工具、GCC、内核和模块导出合计约 60 分钟。完整软件包编译及镜像组装约 53 分钟，厂商无线模块和 hostapd 编译约 4 分半钟。[基线构建](https://github.com/adian2020/openwrt-mt6990-lg6851f/actions/runs/46158180826)
+
+实验工作流使用仓库固定版本的 ccache。宿主工具、内核、软件包及厂商无线使用同一个 `.ccache`，上限 2 GiB，按实际编译器内容校验。工具链指纹由配置和工具链源码生成，同时用于缓存键及 GCC 版本标签。修改固件脚本或页面时，GCC 版本标签仍对应同一组工具链输入。每轮日志单独统计本轮命中和未命中。跨轮保存的目录只有 `dl` 和 `.ccache`，每轮继续生成并核对 A/B 签名镜像和配套 APK 库。首轮需要填充缓存，后续提速以相同配置下的实际耗时为准。

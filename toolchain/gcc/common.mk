@@ -45,7 +45,8 @@ endif
 PATCH_DIR=../patches-$(GCC_MAJOR_VERSION).x
 
 BUGURL=http://bugs.openwrt.org/
-PKGVERSION=OpenWrt GCC $(PKG_VERSION) $(REVISION)
+# CI can identify the GCC build inputs independently of the firmware revision.
+PKGVERSION=OpenWrt GCC $(PKG_VERSION) $(or $(GCC_PACKAGE_REVISION),$(REVISION))
 
 HOST_BUILD_PARALLEL:=1
 

@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -185,6 +186,8 @@ def build_part(args, part, sources, includes, config, environment):
             require_file(table)
     command = ["make", "-C", str(args.kernel), f"-j{args.jobs}", "ARCH=arm64",
                f"CROSS_COMPILE={args.cross_compile}", f"M={path}", "CONFIG_WERROR=n"]
+    if args.ccache:
+        command.append(f"CC={args.cc}")
     command += [f"{key}={value}" for key, value in settings.items()]
     command += [f"KCFLAGS=-Wno-error -include {includes / 'vendor618_compat.h'}",
                 "NOSTDINC_FLAGS=" + " ".join(flags)]
@@ -228,7 +231,7 @@ def build_hostapd(args, includes, environment):
                PKG_CONFIG_SYSROOT_DIR=str(args.staging),
                LDFLAGS=f"-L{staging / 'lib'} -Wl,-rpath-link,{args.staging / 'lib'} "
                        f"-Wl,-rpath-link,{staging / 'lib'}")
-    command = ["make", "-C", tree / "hostapd", f"-j{args.jobs}", f"CC={args.cross_compile}gcc",
+    command = ["make", "-C", tree / "hostapd", f"-j{args.jobs}", f"CC={args.cc}",
                "CONFIG_LIBNL32=y", "CONFIG_TLS=openssl", f"LIBNL_INC={staging / 'include/libnl3'}",
                f"EXTRA_CFLAGS=-I{staging / 'include'} -I{includes / 'mtk_nl80211_inc'} "
                f"-I{tree / 'wpa_supplicant'}", "hostapd"]
@@ -339,6 +342,7 @@ def main():
     parser.add_argument("--kernel", required=True, type=Path, help="prepared target Linux 6.18.44 directory")
     parser.add_argument("--staging", required=True, type=Path, help="matching OpenWrt target staging directory")
     parser.add_argument("--cross-compile", required=True, help="ARM64 cross-compiler prefix, including trailing -")
+    parser.add_argument("--ccache", type=Path, help="use this staged ccache for the target C compiler")
     parser.add_argument("--work-dir", required=True, type=Path, help="new or empty output directory")
     parser.add_argument("--objects", action="store_true", help="compile linked objects without module ABI checks")
     parser.add_argument("--hostapd", action="store_true", help="also rebuild the vendor hostapd with target libraries")
@@ -348,6 +352,7 @@ def main():
     args.kernel = args.kernel.resolve()
     args.staging = args.staging.resolve()
     args.work_dir = args.work_dir.resolve()
+    args.cc = args.cross_compile + "gcc"
 
     if args.image_overlay and (args.objects or not args.hostapd):
         parser.error("--image-overlay requires the ABI-checked module and hostapd builds")
@@ -357,6 +362,11 @@ def main():
             raise ValueError("编译并行数须为正整数")
         if not shutil.which(args.cross_compile + "gcc") or not shutil.which("readelf"):
             raise ValueError("缺少 ARM64 GCC 或 readelf")
+        if args.ccache:
+            args.ccache = args.ccache.resolve()
+            if not args.ccache.is_file() or not os.access(args.ccache, os.X_OK):
+                raise ValueError(f"缺少可执行的 ccache {args.ccache}")
+            args.cc = shlex.join((str(args.ccache), args.cc))
         require_file(args.kernel / "include/config/kernel.release")
         release = (args.kernel / "include/config/kernel.release").read_text().strip()
         if release.split("-", 1)[0] != "6.18.44":

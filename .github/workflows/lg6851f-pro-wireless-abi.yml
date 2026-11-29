@@ -21,6 +21,11 @@ jobs:
       PRO_BUILD_REVISION: b942f071af127ece3d40321aca41f4f96f2ab800
       JOBS: '4'
       LG6851F_PRO_WARP_IMAGE: '1'
+      LG6851F_CCACHE: '1'
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 2G
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,6 +59,26 @@ jobs:
           restore-keys: |
             lg6851f-pro-wireless-dl-${{ runner.os }}-
             openwrt-dl-${{ runner.os }}-
+
+      - name: Identify the compiler build inputs
+        id: toolchain
+        env:
+          INPUT_HASH: ${{ hashFiles('.config', 'toolchain/**', 'tools/**', 'rules.mk', 'include/toolchain-build.mk', 'include/host-build.mk') }}
+        run: |
+          set -euo pipefail
+          [[ "$INPUT_HASH" =~ ^[0-9a-f]{64}$ ]]
+          printf 'fingerprint=%s\n' "$INPUT_HASH" >> "$GITHUB_OUTPUT"
+          printf 'GCC_PACKAGE_REVISION=toolchain-%s\n' "${INPUT_HASH:0:12}" >> "$GITHUB_ENV"
+          printf 'CCACHE_STATSLOG=%s\n' "$RUNNER_TEMP/lg6851f-ccache.stats" >> "$GITHUB_ENV"
+
+      - name: Restore compiler object cache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: lg6851f-pro-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.fingerprint }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            lg6851f-pro-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.fingerprint }}-
 
       - name: Prepare target build configuration
         run: |
@@ -101,13 +126,17 @@ jobs:
             grep -qx "CONFIG_PACKAGE_${package}=y" .config || { echo "Missing Pro service package $package"; exit 1; }
           done
 
-      - name: Build kernel and exports with the target toolchain
+      - name: Build host tools and the target toolchain
         run: |
           set -euo pipefail
-          make -j"$JOBS" V=s tools/install
-          make -j"$JOBS" V=s toolchain/install
-          make -j"$JOBS" V=s package/system/apk/host/compile
-          make -j"$JOBS" V=s target/linux/prepare
+          make -j"$JOBS" V=s CONFIG_CCACHE=y tools/install
+          make -j"$JOBS" V=s CONFIG_CCACHE=y toolchain/install
+
+      - name: Build the kernel and module exports
+        run: |
+          set -euo pipefail
+          make -j"$JOBS" V=s CONFIG_CCACHE=y package/system/apk/host/compile
+          make -j"$JOBS" V=s CONFIG_CCACHE=y target/linux/prepare
           shopt -s nullglob
           kernels=(build_dir/target-*/linux-mediatek_mt6990/linux-6.18.44)
           test "${#kernels[@]}" -eq 1
@@ -120,24 +149,24 @@ jobs:
             test -s "$nat_dir/$source"
             sha256sum "$nat_dir/$source" >> "$RUNNER_TEMP/pro-nat-sources.sha256"
           done
-          make -j"$JOBS" V=s target/linux/compile
+          make -j"$JOBS" V=s CONFIG_CCACHE=y target/linux/compile
           sha256sum -c "$RUNNER_TEMP/pro-nat-sources.sha256"
           readelf -SW "$nat_dir/nf_nat.ko" | grep -E ' __param +PROGBITS '
           readelf -p .rodata "$nat_dir/nf_nat.ko" | grep -E ' lg6851f_nat_mode$'
-          make -j"$JOBS" V=s package/kernel/mac80211/compile
-          make -j"$JOBS" V=s package/vendor/mt6990-hwnat/compile
+          make -j"$JOBS" V=s CONFIG_CCACHE=y package/kernel/mac80211/compile
+          make -j"$JOBS" V=s CONFIG_CCACHE=y package/vendor/mt6990-hwnat/compile
 
       - name: Build target hostapd libraries
         run: |
-          make -j"$JOBS" V=s package/libs/libjson-c/compile
-          make -j"$JOBS" V=s package/utils/lua/compile
-          make -j"$JOBS" V=s package/libs/libubox/compile
-          make -j"$JOBS" V=s package/system/ubus/compile
-          make -j"$JOBS" V=s package/libs/libnl/compile
+          make -j"$JOBS" V=s CONFIG_CCACHE=y package/libs/libjson-c/compile
+          make -j"$JOBS" V=s CONFIG_CCACHE=y package/utils/lua/compile
+          make -j"$JOBS" V=s CONFIG_CCACHE=y package/libs/libubox/compile
+          make -j"$JOBS" V=s CONFIG_CCACHE=y package/system/ubus/compile
+          make -j"$JOBS" V=s CONFIG_CCACHE=y package/libs/libnl/compile
           if grep -qx 'CONFIG_OPENSSL_WITH_COMPRESSION=y' .config; then
-            make -j"$JOBS" V=s package/libs/zlib/compile
+            make -j"$JOBS" V=s CONFIG_CCACHE=y package/libs/zlib/compile
           fi
-          make -j"$JOBS" V=s package/libs/openssl/compile
+          make -j"$JOBS" V=s CONFIG_CCACHE=y package/libs/openssl/compile
 
       - uses: actions/setup-python@v5
         with:
@@ -154,7 +183,8 @@ jobs:
           compiler="$PWD/${compilers[0]}"
           python3 scripts/lg6851f-build-pro-wireless.py \
             --vendor-repo pro-source --kernel "${kernels[0]}" --staging "${staging[0]}" \
-            --cross-compile "${compiler%gcc}" --work-dir build-pro-wireless -j "$JOBS" \
+            --cross-compile "${compiler%gcc}" --ccache "$PWD/staging_dir/host/bin/ccache" \
+            --work-dir build-pro-wireless -j "$JOBS" \
             --hostapd --image-overlay files
           mkdir pro-wireless-verified
           cp build-pro-wireless/{pro-warp.dtb,driver-repair.json,lg6851f-hostapd} pro-wireless-verified/
@@ -277,3 +307,19 @@ jobs:
           path: pro-image-verified/
           if-no-files-found: error
           retention-days: 14
+
+      - name: Report compiler cache hits for this run
+        id: cache-stats
+        if: ${{ always() && !cancelled() }}
+        run: |
+          if [ -x staging_dir/host/bin/ccache ] && [ -s "$CCACHE_STATSLOG" ]; then
+            staging_dir/host/bin/ccache --show-log-stats
+            printf 'has-results=true\n' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save compiler object cache
+        if: ${{ always() && !cancelled() && steps.ccache.outcome == 'success' && steps.cache-stats.outputs.has-results == 'true' && steps.ccache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
