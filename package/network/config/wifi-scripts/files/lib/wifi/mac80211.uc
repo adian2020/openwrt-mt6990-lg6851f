@@ -13,6 +13,7 @@ let idx = 0;
 let commit;
 
 let config = uci.cursor().get_all("wireless") ?? {};
+let vendor618_active = readfile("/tmp/lg6851f-vendor618-active") != null;
 
 function radio_exists(path, macaddr, phy, radio) {
 	for (let name, s in config) {
@@ -32,6 +33,10 @@ function radio_exists(path, macaddr, phy, radio) {
 }
 
 for (let phy_name, phy in board.wlan) {
+	// The Pro image already manages the two on-board PCIe devices.
+	if (vendor618_active && phy.path && match(phy.path, /(^|\/)000[01]:01:00\.0(\+[0-9]+)?$/))
+		continue;
+
 	let info = phy.info;
 	if (!info || !length(info.bands))
 		continue;

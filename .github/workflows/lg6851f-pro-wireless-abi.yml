@@ -243,6 +243,7 @@ jobs:
           unsquashfs -cat "$rootfs" usr/sbin/lg6851f-hostapd | cmp - pro-wireless-verified/lg6851f-hostapd
           unsquashfs -cat "$rootfs" lib/netifd/utils.uc | cmp - package/network/config/netifd/files/lib/netifd/utils.uc
           unsquashfs -cat "$rootfs" lib/netifd/proto/ql_datacall.sh | cmp - files/lib/netifd/proto/ql_datacall.sh
+          unsquashfs -cat "$rootfs" lib/wifi/mac80211.uc | cmp - package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc
           for catalog in autoreboot aurora-config upnp uugamebooster; do
             unsquashfs -cat "$rootfs" "usr/lib/lua/luci/i18n/$catalog.zh-cn.lmo" | wc -c | grep -Eq '^[1-9][0-9]*$'
           done
@@ -260,6 +261,7 @@ jobs:
             cmp - package/vendor/luci-app-openclash/root/usr/libexec/lg6851f-openclash-firewall
           unsquashfs -cat "$rootfs" etc/config/lg6851f_fair_qos | grep -Ex "[[:space:]]*option enabled '0'" >/dev/null
           for runtime in etc/config/wireless etc/init.d/lg6851f-vendor618-prepare \
+                         etc/hotplug.d/ieee80211/10-wifi-detect \
                          etc/init.d/lg6851f-pro-network-diag usr/sbin/lg6851f-pro-network-diag \
                          usr/sbin/lg6851f-vendor618-start usr/sbin/lg6851f-prepare-vendor-wireless \
                          usr/sbin/lg6851f-auth-recover usr/sbin/lg6851f-public-calibration \

@@ -47,6 +47,7 @@ BASE_MENU = "usr/share/luci/menu.d/luci-base.json"
 NETWORK_MENU = "usr/share/luci/menu.d/zz-lg6851f-pro-network.json"
 IMAGE_RUNTIME = (
     "etc/config/lg6851f_fair_qos", "etc/init.d/lg6851f_fair_qos", "usr/sbin/lg6851f-fair-qos",
+    "etc/hotplug.d/ieee80211/10-wifi-detect",
     "etc/config/wireless", "etc/init.d/lg6851f-vendor618", "etc/init.d/lg6851f_hostapd",
     "etc/init.d/wpad",
     "etc/lg6851f-vendor618/firmware", "etc/lg6851f-vendor618/wireless",

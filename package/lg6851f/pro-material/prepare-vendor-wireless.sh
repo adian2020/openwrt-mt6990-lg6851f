@@ -40,4 +40,39 @@ for radio in radio0 radio1; do
 	case "$radio" in radio0) band=2G;; radio1) band=5G;; esac
 	uci set "$section.ssid=LG6851F-Pro-$band"
 done
+
+# Older images ran generic detection when the vendor wiphy appeared.
+for radio in radio2 radio3; do
+	device="wireless.$radio"
+	section="wireless.default_$radio"
+	uci -q get "$device.path" | grep -Eq '(^|/)000[01]:01:00\.0(\+[0-9]+)?$' || continue
+	case "$(uci -q get "$device.country" || :)" in
+		''|00) ;;
+		*) continue ;;
+	esac
+	[ "$(uci -q get "$device.type" || :)" = mac80211 ] &&
+		[ "$(uci -q get "$device.band" || :)" = 6g ] &&
+		[ "$(uci -q get "$device.channel" || :)" = auto ] &&
+		[ "$(uci -q get "$device.htmode" || :)" = EHT80 ] &&
+		[ -z "$(uci -q get "$device.num_global_macaddr" || :)" ] &&
+		[ "$(uci -q get "$section" || :)" = wifi-iface ] &&
+		[ "$(uci -q get "$section.device" || :)" = "$radio" ] &&
+		[ "$(uci -q get "$section.mode" || :)" = ap ] &&
+		[ "$(uci -q get "$section.network" || :)" = lan ] &&
+		[ "$(uci -q get "$section.ssid" || :)" = OpenWrt ] &&
+		[ "$(uci -q get "$section.encryption" || :)" = owe ] &&
+		[ "$(uci -q get "$section.disabled" || :)" = 1 ] &&
+		[ -z "$(uci -q get "$section.key" || :)" ] || continue
+
+	# Retain any radio with additional clients or manually set options.
+	if uci -q show wireless | grep -F ".device='$radio'" | grep -Fvxq "$section.device='$radio'"; then
+		continue
+	fi
+	if uci -q show "$device" | cut -d= -f1 | grep -Evq "^wireless\.$radio(\.(type|path|radio|band|channel|htmode|country|num_global_macaddr))?$" ||
+		uci -q show "$section" | cut -d= -f1 | grep -Evq "^wireless\.default_$radio(\.(device|network|mode|ssid|encryption|key|disabled))?$"; then
+		continue
+	fi
+	uci delete "$section"
+	uci delete "$device"
+done
 [ -z "$(uci -q changes wireless)" ] || uci commit wireless

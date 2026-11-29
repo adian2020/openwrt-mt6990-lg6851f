@@ -106,6 +106,26 @@ printf '%s\\n' 'wocpu is ready' 'wocpu is ready' ''')
         self.assertEqual(self.run_shell(function + "\nread_plan").returncode, 0)
         self.assertTrue((self.root / "auth-status").is_file())
 
+    def test_vendor_hotplug_does_not_create_generic_radios(self):
+        relative = "etc/hotplug.d/ieee80211/10-wifi-detect"
+        self.assertIn(relative, BUILD.IMAGE_RUNTIME)
+        source = subprocess.check_output([
+            "git", "-C", str(self.pro_repo), "show", f"{BUILD.PRO_BUILD_REVISION}:files/{relative}",
+        ], text=True)
+        self.write("etc/board.json", "{}")
+        self.mock("wifi", 'printf "%s\n" "$*" >> "$TEST_ROOT/hotplug-actions"')
+        self.mock("ubus", 'printf "%s\n" "$*" >> "$TEST_ROOT/hotplug-actions"')
+        source = source.replace("/sbin/wifi", "wifi")
+        self.write("tmp/lg6851f-vendor618-active", "")
+        result = self.run_shell(source, ACTION="add")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.root / "hotplug-actions").exists())
+        (self.root / "tmp/lg6851f-vendor618-active").unlink()
+        result = self.run_shell(source, ACTION="add")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "hotplug-actions").read_text().splitlines(),
+                         ["config", "call network.wireless retry"])
+
 
 if __name__ == "__main__":
     WirelessStartupTest.pro_repo = Path(sys.argv[1]).resolve()
