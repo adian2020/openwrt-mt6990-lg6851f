@@ -1,0 +1,17 @@
+#!/bin/sh
+
+case "$(uci -q get luci.main.lang)" in
+	''|auto)
+		if [ "$(uci -q get luci.main)" = core ]; then
+			uci set luci.main.lang=zh_cn && uci commit luci || exit 1
+		fi
+		;;
+esac
+
+if [ "$(uci -q get firewall.openclash)" = include ] &&
+	[ "$(uci -q get firewall.openclash.path)" = /var/etc/openclash.include ]; then
+	uci set firewall.openclash.path=/usr/libexec/lg6851f-openclash-firewall &&
+		uci commit firewall || exit 1
+fi
+
+exit 0

@@ -1,0 +1,4 @@
+#!/bin/sh
+
+[ -r /var/etc/openclash.include ] || exit 0
+exec /bin/sh /var/etc/openclash.include

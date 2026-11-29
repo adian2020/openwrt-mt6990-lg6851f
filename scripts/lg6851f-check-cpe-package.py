@@ -128,6 +128,7 @@ for name in [
     'etc/init.d/lg6851f-modem-boot-lock', 'usr/bin/lg6851f-modem-lock',
     'usr/bin/lg6851f-modem-ui-job', 'usr/bin/lg6851f-modem-status',
     'lib/netifd/proto/ql_datacall.sh', 'lib/netifd/proto/ql_mipc.sh',
+    'lib/functions/lg6851f-modem-guard.sh',
 ]:
     required(root/name)
 for name in ('mipc_wan_cli', 'sample_nw', 'lg6851f-network-led'):

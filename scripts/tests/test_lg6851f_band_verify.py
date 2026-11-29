@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 """执行真实 shell 回读校验函数，仅替换厂商传输，不改模组。"""
+import os
 import pathlib
 import subprocess
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-HELPER = ROOT / 'package/vendor/lg6851f-modem-chain-only/files/usr/bin/lg6851f-modem-lock'
+FILES = ROOT / 'files'
+HELPER = FILES / 'usr/bin/lg6851f-modem-lock'
 
 
 class BandVerifyTest(unittest.TestCase):
     def run_case(self, response, lte, nr):
         source = HELPER.read_text().split('action="${1:-}"')[0]
-        script = source + '\nrun_sample() { cat >/dev/null; printf "%s\\n" "$TEST_RESPONSE"; }\nverify_bands "$1" "$2"\n'
-        import os
+        source = source.replace('/lib/functions/lg6851f-modem-guard.sh', str(FILES / 'lib/functions/lg6851f-modem-guard.sh'))
+        script = source + '\nverify_bands "$1" "$2" "$TEST_RESPONSE"\n'
         return subprocess.run(['sh', '-c', script, 'test', lte, nr],
                               env=dict(os.environ, TEST_RESPONSE=response), text=True, capture_output=True)
 

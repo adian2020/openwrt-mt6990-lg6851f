@@ -22,9 +22,22 @@ if uci -q show wireless | grep -Eq '(LG6851F-PUBLIC-|PUBLIC-FIRSTBOOT-REPLACES-T
 	fail '公开版随机密码尚未初始化'
 fi
 
-[ "$type0" = mac80211 ] || exit 0
-uci -q batch <<'EOF'
-set wireless.radio0.type=vendor618
-set wireless.radio1.type=vendor618
-commit wireless
-EOF
+if [ "$type0" = mac80211 ]; then
+	uci set wireless.radio0.type=vendor618
+	uci set wireless.radio1.type=vendor618
+fi
+
+# Rename only the unmodified, open LAN APs left by generic OpenWrt defaults.
+for radio in radio0 radio1; do
+	section="wireless.default_$radio"
+	[ "$(uci -q get "$section" || :)" = wifi-iface ] &&
+		[ "$(uci -q get "$section.device" || :)" = "$radio" ] &&
+		[ "$(uci -q get "$section.mode" || :)" = ap ] &&
+		[ "$(uci -q get "$section.network" || :)" = lan ] &&
+		[ "$(uci -q get "$section.ssid" || :)" = OpenWrt ] &&
+		[ "$(uci -q get "$section.encryption" || :)" = none ] &&
+		[ -z "$(uci -q get "$section.key" || :)" ] || continue
+	case "$radio" in radio0) band=2G;; radio1) band=5G;; esac
+	uci set "$section.ssid=LG6851F-Pro-$band"
+done
+[ -z "$(uci -q changes wireless)" ] || uci commit wireless

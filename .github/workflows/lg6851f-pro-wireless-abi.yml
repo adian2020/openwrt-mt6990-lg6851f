@@ -85,6 +85,7 @@ jobs:
           set -euo pipefail
           python3 scripts/tests/test_lg6851f_pro_network_diag.py
           python3 scripts/tests/test_lg6851f_radio_setup.py AutoAPNContinueTest
+          python3 scripts/tests/test_lg6851f_band_verify.py
           python3 scripts/tests/test_lg6851f_pro_wireless_start.py pro-source
           cp .config "$RUNNER_TEMP/lg6851f.config"
           ./scripts/feeds update -a
@@ -124,7 +125,10 @@ jobs:
           scan_patch=package/network/utils/iwinfo/patches/900-lg6851f-vendor618-scan.patch
           cmp package/network/utils/iwinfo/Makefile "pro-source/package/network/utils/iwinfo/Makefile"
           cp "pro-source/$scan_patch" "$scan_patch"
-          for package in nikki luci-app-nikki luci-i18n-nikki-zh-cn mihomo-meta luci-app-openclash mihomo-openclash-core; do
+          for package in nikki luci-app-nikki luci-i18n-nikki-zh-cn mihomo-meta; do
+            grep -qx "CONFIG_PACKAGE_${package}=m" .config || { echo "Missing optional Pro service package $package"; exit 1; }
+          done
+          for package in luci-app-openclash mihomo-openclash-core; do
             grep -qx "CONFIG_PACKAGE_${package}=y" .config || { echo "Missing Pro service package $package"; exit 1; }
           done
 
@@ -156,6 +160,9 @@ jobs:
           readelf -SW "$nat_dir/nf_nat.ko" | grep -E ' __param +PROGBITS '
           readelf -p .rodata "$nat_dir/nf_nat.ko" | grep -E ' lg6851f_nat_mode$'
           make -j"$JOBS" V=s CONFIG_CCACHE=y package/kernel/mac80211/compile
+          git -C pro-source archive "$PRO_BUILD_REVISION" development-history/V2.10/hwnat |
+            tar -xf - --strip-components=3 -C package/vendor/mt6990-hwnat/src
+          test -s package/vendor/mt6990-hwnat/src/hw_nat/hnat_wifi_accel_policy.h
           make -j"$JOBS" V=s CONFIG_CCACHE=y package/vendor/mt6990-hwnat/compile
 
       - name: Build target hostapd libraries
@@ -200,6 +207,7 @@ jobs:
             test "${#matches[@]}" -eq 1
             "${compiler%gcc}strip" --strip-debug "${matches[0]}" -o "pro-wireless-verified/$name.ko"
           done
+          readelf -p .modinfo pro-wireless-verified/mt_wifi.ko | grep 'parmtype=intrabss_bridge:bool' >/dev/null
           printf 'source=%s\npro_build_source=%s\n' "$GITHUB_SHA" "$PRO_BUILD_REVISION" > pro-wireless-verified/build-id.txt
           sha256sum "$kernel/Module.symvers" "${kernel%/*}/symvers/mac80211.symvers" \
             "${kernel%/*}/symvers/mt6990-hwnat.symvers" >> pro-wireless-verified/build-id.txt
@@ -235,6 +243,22 @@ jobs:
           unsquashfs -cat "$rootfs" usr/sbin/lg6851f-hostapd | cmp - pro-wireless-verified/lg6851f-hostapd
           unsquashfs -cat "$rootfs" lib/netifd/utils.uc | cmp - package/network/config/netifd/files/lib/netifd/utils.uc
           unsquashfs -cat "$rootfs" lib/netifd/proto/ql_datacall.sh | cmp - files/lib/netifd/proto/ql_datacall.sh
+          for catalog in autoreboot aurora-config upnp uugamebooster; do
+            unsquashfs -cat "$rootfs" "usr/lib/lua/luci/i18n/$catalog.zh-cn.lmo" | wc -c | grep -Eq '^[1-9][0-9]*$'
+          done
+          if unsquashfs -ll "$rootfs" | grep -E '/(etc/init.d/nikki|usr/share/luci/menu.d/luci-app-nikki.json|usr/bin/nikki)( |$)' >/dev/null; then
+            echo 'Nikki must only be available in the matching APK repository'
+            exit 1
+          fi
+          unsquashfs -cat "$rootfs" lib/modules/6.18.44/hwnat.ko > "$RUNNER_TEMP/pro-image-hwnat.ko"
+          readelf -p .modinfo "$RUNNER_TEMP/pro-image-hwnat.ko" | grep 'parmtype=cpu_wifi_accel:bool' >/dev/null
+          for runtime in lib/functions/lg6851f-modem-guard.sh etc/uci-defaults/99-lg6851f-web-defaults \
+                         usr/share/rpcd/ucode/luci.lg6851fslots; do
+            unsquashfs -cat "$rootfs" "$runtime" | cmp - "files/$runtime"
+          done
+          unsquashfs -cat "$rootfs" usr/libexec/lg6851f-openclash-firewall |
+            cmp - package/vendor/luci-app-openclash/root/usr/libexec/lg6851f-openclash-firewall
+          unsquashfs -cat "$rootfs" etc/config/lg6851f_fair_qos | grep -Ex "[[:space:]]*option enabled '0'" >/dev/null
           for runtime in etc/config/wireless etc/init.d/lg6851f-vendor618-prepare \
                          etc/init.d/lg6851f-pro-network-diag usr/sbin/lg6851f-pro-network-diag \
                          usr/sbin/lg6851f-vendor618-start usr/sbin/lg6851f-prepare-vendor-wireless \

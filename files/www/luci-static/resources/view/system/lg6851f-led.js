@@ -32,7 +32,7 @@ return view.extend({
 				const rate = optionSelect(led.label + '闪烁间隔', Object.keys(intervals), led.interval, intervals);
 				const availability = () => {
 					mode.disabled = !led.available;
-					color.disabled = !led.available || led.colors.length < 2 || !['on', 'blink'].includes(mode.value);
+					color.disabled = !led.available || !['on', 'blink'].includes(mode.value);
 					rate.disabled = !led.available || mode.value !== 'blink';
 				};
 				mode.addEventListener('change', availability);

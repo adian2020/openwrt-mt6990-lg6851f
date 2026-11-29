@@ -1148,7 +1148,7 @@ if [ -z "$(uci -q get firewall.openclash)" ] || [ -z "$(uci -q get ucitrack.@ope
    uci -q delete firewall.openclash
    uci -q set firewall.openclash=include
    uci -q set firewall.openclash.type=script
-   uci -q set firewall.openclash.path=/var/etc/openclash.include
+   uci -q set firewall.openclash.path=/usr/libexec/lg6851f-openclash-firewall
    [ -n "$FW4" ] || uci -q set firewall.openclash.reload=1
    uci -q commit firewall
 fi

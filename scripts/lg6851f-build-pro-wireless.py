@@ -16,6 +16,7 @@ PRO_REVISION = "0e1518ed632388e814032e0831560d22d9488981"
 PRO_BUILD_REVISION = "b942f071af127ece3d40321aca41f4f96f2ab800"
 REPAIR_SOURCE = "development-history/systemfix-source/systemfix-20261021-30/driver-build/repair-source"
 RX_REPAIR = "development-history/V2.10/wifi-rebuild/patch-source.py"
+INTRABSS_SOURCE = "development-history/systemfix-source/systemfix-20261027-82-nullframe/ap_data.c"
 HOSTAPD_SOURCE = "development-history/V2.10/hostapd-native"
 NETWORK_RESOURCES = (
     "network.js", "network_systemfix_v20261019_2.js", "firewall.js", "uqr.js",
@@ -32,6 +33,8 @@ NETWORK_RESOURCES = (
 )
 NETWORK_RUNTIME = (
     "etc/config/turboacc", "etc/init.d/turboacc",
+    "etc/init.d/lg6851f-qdisc", "etc/hotplug.d/net/99-lg6851f-qdisc",
+    "usr/sbin/lg6851f-qdisc", "usr/sbin/lg6851f-qdisc-retry",
     "usr/libexec/lg6851f-nat-mode", "usr/libexec/lg6851f-turboacc",
     "usr/share/luci/menu.d/luci-mod-network.json", "usr/share/luci/menu.d/luci-app-firewall.json",
     "usr/share/luci/menu.d/luci-app-turboacc.json",
@@ -43,6 +46,7 @@ NETWORK_RUNTIME = (
 BASE_MENU = "usr/share/luci/menu.d/luci-base.json"
 NETWORK_MENU = "usr/share/luci/menu.d/zz-lg6851f-pro-network.json"
 IMAGE_RUNTIME = (
+    "etc/config/lg6851f_fair_qos", "etc/init.d/lg6851f_fair_qos", "usr/sbin/lg6851f-fair-qos",
     "etc/config/wireless", "etc/init.d/lg6851f-vendor618", "etc/init.d/lg6851f_hostapd",
     "etc/init.d/wpad",
     "etc/lg6851f-vendor618/firmware", "etc/lg6851f-vendor618/wireless",
@@ -99,8 +103,29 @@ def prepare_wifi_source(work):
     path.write_bytes(source.replace(before, after))
 
 
+def restore_intrabss_bridge(path, reference):
+    source, donor = path.read_text(), reference.read_text()
+    include = '#include "rt_config.h"\n'
+    header_start = donor.index(include)
+    header_end = donor.index('#ifdef TXRX_STAT_SUPPORT', header_start)
+    branch_start = '\t\t\t\tto_air = TRUE;\n\t\t\t\tto_os = FALSE;\n'
+    donor_start = '\t\t\t\t/* Keep standalone AP behavior; a bridge port uses its hairpin path. */\n'
+    branch_end = '\t\t\t} else {\n'
+    start = source.index(branch_start, source.index('if (wdev == dst_wdev) {'))
+    end = source.index(branch_end, start)
+    donor_start = donor.index(donor_start)
+    donor_end = donor.index(branch_end, donor_start)
+    if source.count(include) != 1 or 'intrabss_bridge' in source:
+        raise ValueError('固定厂商 Wi-Fi 源码与同 BSSID 转发补丁不符')
+    if 'pMbss->IsolateInterStaTraffic == 1' not in source[start:end]:
+        raise ValueError('同 BSSID 转发补丁找不到客户端隔离判断')
+    source = source[:start] + donor[donor_start:donor_end] + source[end:]
+    path.write_text(source.replace(include, donor[header_start:header_end], 1))
+
+
 def prepare_repairs(args):
     work = args.work_dir
+    extract_source(args.vendor_repo, work, PRO_REVISION, [INTRABSS_SOURCE])
     extract_source(args.vendor_repo, work, PRO_BUILD_REVISION,
                    [REPAIR_SOURCE, RX_REPAIR, "scripts/cloud/vendor_repair.py", "scripts/cloud/elf64.py"])
     wifi = work / "vendor-source/wifi/mt_wifi_ap"
@@ -111,6 +136,7 @@ def prepare_repairs(args):
     receive = work / "vendor-source/wifi/mt_wifi/ap/ap_data.c"
     if b"An authenticated STA may send a complete" not in receive.read_bytes():
         subprocess.run([sys.executable, work / RX_REPAIR, receive], check=True)
+    restore_intrabss_bridge(receive, work / INTRABSS_SOURCE)
     cfg = work / "vendor-source/wifi/mt_wifi/os/linux/cfg80211/cfg80211.c"
     source = cfg.read_bytes()
     old = b"(sizeof(u32)+sizeof(u32))*6, vendor_event, GFP_KERNEL)"
@@ -263,7 +289,65 @@ def set_open_wireless_defaults(path):
         if config.count(original) != 2:
             raise ValueError("固定 Pro 的两组无线默认配置与预期不符")
         config = config.replace(original, replacement)
+    if config.count("\toption htmode 'EHT80'\n") != 1:
+        raise ValueError('固定 Pro 的 5 GHz 默认带宽与预期不符')
+    config = config.replace("\toption htmode 'EHT80'\n", "\toption htmode 'EHT160'\n")
     path.write_text(config)
+
+
+def add_wifi_rate_generation(path):
+    source = path.read_text()
+    method = "formatWifiRate:formatWifiRate,"
+    if source.count(method) != 1:
+        raise ValueError("固定 Pro 网络模块缺少速率格式化入口")
+    source = source.replace(method, method + r"""formatWifiRateGeneration(rate) {
+        const generation = rate.eht ? 7 : rate.he ? 6 : rate.vht ? 5 : rate.ht ? 4 : null;
+        return generation == null ? null : _('Wi-Fi %d').format(generation).replace(/ /g, '\xa0');
+    },""")
+    path.write_text(source)
+
+
+def prepare_turboacc(path):
+    source = path.read_text()
+    replacements = {
+        '[ -f "/lib/modules/$(uname -r)/sch_$qdisc.ko" ] ||':
+            '[ -f "/lib/modules/$(uname -r)/sch_$qdisc.ko" ] ||\n'
+            'grep -Eq "(^|/)sch_$qdisc\\.ko$" "/lib/modules/$(uname -r)/modules.builtin" ||',
+        'work=$(mktemp -d /tmp/lg6851f-turboacc.XXXXXX)':
+            '[ -x /usr/sbin/lg6851f-qdisc ] || { echo "队列管理脚本缺失"; exit 1; }\n'
+            'work=$(mktemp -d /tmp/lg6851f-turboacc.XXXXXX)',
+        ' fw4 check >/dev/null':
+            ' if ! result=$(fw4 check 2>&1); then printf "%s\\n" "$result"; exit 1; fi',
+        ' /etc/init.d/firewall reload\n':
+            ' if ! result=$(/etc/init.d/firewall reload 2>&1); then printf "%s\\n" "$result"; exit 1; fi\n',
+    }
+    # A fresh firewall need not contain either disabled-offload option.
+    for key in ('flow_offloading', 'flow_offloading_hw'):
+        replacements[f'$(uci -q get \'firewall.@defaults[0].{key}\')'] = (
+            f'$(uci -q get \'firewall.@defaults[0].{key}\' || echo 0)')
+    for old, new in replacements.items():
+        if source.count(old) != 1:
+            raise ValueError(f'固定 Pro 的 TurboACC 脚本与预期不符 {old}')
+        source = source.replace(old, new)
+    path.write_text(source)
+
+
+def log_wireless_width(path):
+    source = path.read_text()
+    before = '  actual=$(iw dev "$vif" info | sed -n \'s/.*channel \\([0-9]*\\) .*/\\1/p\')'
+    after = '''  local info observed_width
+  info=$(iw dev "$vif" info)
+  actual=$(printf '%s\\n' "$info" | sed -n 's/.*channel \\([0-9]*\\) .*/\\1/p')
+  observed_width=$(printf '%s\\n' "$info" | sed -n 's/.*width: \\([0-9]*\\) MHz.*/\\1/p')'''
+    anchor = '  if [ "$radio_changed" = 1 ] || [ "$power_changed" = 1 ]; then'
+    if source.count(before) != 1 or source.count(anchor) != 1:
+        raise ValueError('固定 Pro 无线配置缺少信道读回入口')
+    source = source.replace(before, after, 1)
+    readback = ''' if [ "$radio_changed" = 1 ] && [ -n "$observed_width" ]; then
+  logger -t vendor618 "$__netifd_device: channel=$actual requested_width=$width actual_width=$observed_width MHz"
+ fi
+'''
+    path.write_text(source.replace(anchor, readback + anchor, 1))
 
 
 def prepare_vendor_startup(payload):
@@ -352,6 +436,9 @@ def stage_image(args, sources, environment):
     # The Pro build turns the source rc wrapper into this init link at assembly.
     (args.work_dir / "network-runtime.txt").write_text("\n".join((*NETWORK_RUNTIME, NETWORK_MENU)) + "\n")
     set_open_wireless_defaults(payload / "etc/config/wireless")
+    add_wifi_rate_generation(payload / "www/luci-static/resources/network.js")
+    prepare_turboacc(payload / "usr/libexec/lg6851f-turboacc")
+    log_wireless_width(payload / "lib/netifd/wireless/vendor618.sh")
     prepare_vendor_startup(payload)
 
     materials = ROOT / "package/lg6851f/pro-material"
@@ -364,7 +451,7 @@ def stage_image(args, sources, environment):
     rc = payload / "etc/rc.d"
     rc.mkdir()
     for order, name in (("S01", "lg6851f-vendor618-prepare"), ("S08", "lg6851f-pro-network-diag"),
-                        ("S18", "turboacc"), ("S19", "lg6851f_hostapd"),
+                        ("S18", "turboacc"), ("S19", "lg6851f_hostapd"), ("S96", "lg6851f-qdisc"),
                         ("K20", "lg6851f_hostapd"), ("S95", "lg6851f-vendor618")):
         (rc / (order + name)).symlink_to(f"../init.d/{name}")
 

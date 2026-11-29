@@ -29,8 +29,10 @@ set_led() (
 wired_state() {
 	local carrier up
 	for carrier in /sys/class/net/eth*/carrier; do
+		# An SoC fixed link can report carrier with nothing in the RJ45 port.
+		[ -e "${carrier%/*}/phydev" ] || continue
 		[ -r "$carrier" ] || continue
-		IFS= read -r up <"$carrier" 2>/dev/null || continue
+		up="$(/usr/bin/timeout -k 1 2 cat "$carrier" 2>/dev/null)" || continue
 		[ "$up" = 1 ] && return 0
 	done
 	return 1

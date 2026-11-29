@@ -29,7 +29,7 @@ function slot_call(argv) {
  return response;
 }
 
-return {
+return { 'luci.lg6851fslots': {
 	get_boot_slots: {call:function(){return slot_call(['show']);}},
 	select_boot_slot: {args:{target:'',expected:'',confirm:false,allow_vendor_recovery:false},call:function(req){
   let a=req.args;
@@ -39,4 +39,4 @@ return {
   if(a.allow_vendor_recovery)push(argv,'--allow-vendor-recovery');
   return slot_call(argv);
  }}
-};
+} };
