@@ -266,6 +266,79 @@ def set_open_wireless_defaults(path):
     path.write_text(config)
 
 
+def prepare_vendor_startup(payload):
+    vendor = payload / "etc/lg6851f-vendor618"
+    (vendor / "firmware/MT7990_EEPROM.bin").unlink()
+    # The driver opens this absolute path directly. Only the running device
+    # can populate the link target from its own factory partition.
+    (vendor / "firmware/lg6851f-board-e2p").symlink_to(
+        "/tmp/lg6851f-vendor618/firmware/lg6851f-board-e2p"
+    )
+    for calibration in (vendor / "wireless/mediatek").glob("e2p*"):
+        calibration.unlink()
+    shutil.rmtree(vendor / "wireless/sigma_test")
+
+    start = payload / "usr/sbin/lg6851f-vendor618-start"
+    script = start.read_text()
+    slot_gate = "grep -q 'bootslot=b' /proc/cmdline\n"
+    firmware_loop = 'for file in "$cfg/firmware/"*; do\n'
+    calibration = "/usr/sbin/lg6851f-public-calibration\n"
+    list_devices = "iw dev\n"
+    stage_function = 'stage() { echo "STAGE $* $(date) uptime=$(cut -d" " -f1 /proc/uptime)"; }\n'
+    failure_log = '"Wireless initialization failed (status=$status)"'
+    handoff = "touch /tmp/lg6851f-vendor618-ready\n/usr/bin/timeout -k 2 15 ubus call network.wireless up\n"
+    health_start = "n=0\nuntil /usr/sbin/lg6851f-a-mark-healthy --now; do\n"
+    health_end = "stage 'check both WO processors'\n"
+    wo_checks = "! dmesg | grep -q 'WO FW DL failed'\ntest \"$(dmesg | grep -c 'wocpu is ready')\" -ge 2\n"
+    if any(script.count(text) != 1 for text in (slot_gate, firmware_loop, calibration, list_devices,
+                                                stage_function, failure_log, handoff, health_start, health_end, wo_checks)):
+        raise ValueError("固定 Pro 启动脚本的校准、交接或确认流程与预期不符")
+    script = script.replace(slot_gate, "/usr/sbin/lg6851f-prepare-vendor-wireless\n", 1)
+    script = script.replace(firmware_loop, firmware_loop + ' [ "${file##*/}" != lg6851f-board-e2p ] || continue\n')
+    script = script.replace(calibration, "stage 'prepare own EEPROM'\n" + calibration + '''test "$(readlink "$cfg/firmware/lg6851f-board-e2p")" = "$fw/lg6851f-board-e2p"
+test -s "$cfg/firmware/lg6851f-board-e2p"
+stage 'own EEPROM accessible to driver'
+''')
+    script = script.replace(list_devices, "", 1)
+    script = script.replace(stage_function, stage_function.replace('stage() { ', 'stage() { last_stage="$*"; '))
+    script = script.replace(failure_log, '"Wireless initialization failed (status=$status stage=${last_stage:-initial})"')
+    script = script.replace(handoff, handoff + "touch /tmp/lg6851f-vendor618-ap-requested\n", 1)
+    # Keep the original Pro handoff before the WO diagnostic. The log
+    # message count must not decide whether netifd can start the APs.
+    script = script[:script.index(health_start)] + script[script.index(health_end):]
+    script = script.replace(wo_checks, """n=0
+while :; do
+ wo_log=$(dmesg | grep -E 'WO FW DL failed|wocpu is ready' || true)
+ if printf '%s\\n' "$wo_log" | grep -q 'WO FW DL failed'; then
+  echo 'WO firmware download failed after the AP handoff'
+  exit 1
+ fi
+ wo_ready=$(printf '%s\\n' "$wo_log" | grep -c 'wocpu is ready' || true)
+ if [ "$wo_ready" -ge 2 ]; then
+  stage "WO log ready_events=$wo_ready"
+  break
+ fi
+ n=$((n+1))
+ if [ "$n" -ge 15 ]; then
+  echo "WO readiness check incomplete after the AP handoff: ready_events=$wo_ready"
+  exit 1
+ fi
+ sleep 1
+done
+""", 1)
+    script, end, _ = script.partition('if [ -e "$cfg/enabled" ]; then\n')
+    if not end:
+        raise ValueError("固定 Pro 启动脚本的持久标记流程与预期不符")
+    start.write_text(script)
+
+    recovery = payload / "usr/sbin/lg6851f-auth-recover"
+    script = recovery.read_text()
+    plan = "read_plan() {\n"
+    if script.count(plan) != 1:
+        raise ValueError("固定 Pro 鉴权恢复脚本缺少状态读取入口")
+    recovery.write_text(script.replace(plan, plan + ' [ -e /tmp/lg6851f-vendor618-ap-requested ] || return 1\n'))
+
+
 def stage_image(args, sources, environment):
     work = args.work_dir / "image-runtime"
     work.mkdir()
@@ -279,37 +352,7 @@ def stage_image(args, sources, environment):
     # The Pro build turns the source rc wrapper into this init link at assembly.
     (args.work_dir / "network-runtime.txt").write_text("\n".join((*NETWORK_RUNTIME, NETWORK_MENU)) + "\n")
     set_open_wireless_defaults(payload / "etc/config/wireless")
-    vendor = payload / "etc/lg6851f-vendor618"
-    (vendor / "firmware/MT7990_EEPROM.bin").unlink()
-    for calibration in (vendor / "wireless/mediatek").glob("e2p*"):
-        calibration.unlink()
-    shutil.rmtree(vendor / "wireless/sigma_test")
-
-    start = payload / "usr/sbin/lg6851f-vendor618-start"
-    script = start.read_text()
-    slot_gate = "grep -q 'bootslot=b' /proc/cmdline\n"
-    handoff = "touch /tmp/lg6851f-vendor618-ready\n/usr/bin/timeout -k 2 15 ubus call network.wireless up\n"
-    health_start = "n=0\nuntil /usr/sbin/lg6851f-a-mark-healthy --now; do\n"
-    health_end = "stage 'check both WO processors'\n"
-    wo_checks = "! dmesg | grep -q 'WO FW DL failed'\ntest \"$(dmesg | grep -c 'wocpu is ready')\" -ge 2\n"
-    if any(script.count(text) != 1 for text in (slot_gate, handoff, health_start, health_end, wo_checks)):
-        raise ValueError("固定 Pro 启动脚本的槽位、交接或确认流程与预期不符")
-    script = script.replace(slot_gate, "/usr/sbin/lg6851f-prepare-vendor-wireless\n", 1)
-    # Keep the original Pro handoff before the WO diagnostic. The log
-    # message count must not decide whether netifd can start the APs.
-    script = script[:script.index(health_start)] + script[script.index(health_end):]
-    script = script.replace(wo_checks, """wo_log=$(dmesg | grep -E 'WO FW DL failed|wocpu is ready' || true)
-wo_ready=$(printf '%s\\n' "$wo_log" | grep -c 'wocpu is ready' || true)
-stage "WO log ready_events=$wo_ready"
-if printf '%s\\n' "$wo_log" | grep -q 'WO FW DL failed' || [ "$wo_ready" -lt 2 ]; then
- echo 'WO readiness check incomplete after the AP handoff'
- exit 1
-fi
-""", 1)
-    script, end, _ = script.partition('if [ -e "$cfg/enabled" ]; then\n')
-    if not end:
-        raise ValueError("固定 Pro 启动脚本的持久标记流程与预期不符")
-    start.write_text(script)
+    prepare_vendor_startup(payload)
 
     materials = ROOT / "package/lg6851f/pro-material"
     for filename, where in (("vendor618-prepare.init", "etc/init.d/lg6851f-vendor618-prepare"),

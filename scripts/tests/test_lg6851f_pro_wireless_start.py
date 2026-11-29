@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Exercise the staged wireless shell with the pinned Pro inputs and fake hardware."""
+import importlib.util
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SPEC = importlib.util.spec_from_file_location("wireless_build", ROOT / "scripts/lg6851f-build-pro-wireless.py")
+BUILD = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(BUILD)
+VENDOR = "etc/lg6851f-vendor618"
+CALIBRATION = "lg6851f-board-e2p"
+RUNTIME = f"/tmp/lg6851f-vendor618/firmware/{CALIBRATION}"
+
+
+class WirelessStartupTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for relative in (
+            f"{VENDOR}/firmware/MT7990_EEPROM.bin", f"{VENDOR}/wireless/l1profile.dat",
+            f"{VENDOR}/wireless/mediatek/e2p", f"{VENDOR}/wireless/mediatek/lg6851f24.dat",
+            f"{VENDOR}/wireless/mediatek/lg6851f5.dat", "usr/sbin/lg6851f-vendor618-start",
+            "usr/sbin/lg6851f-public-calibration", "usr/sbin/lg6851f-auth-recover",
+        ):
+            contents = subprocess.check_output([
+                "git", "-C", str(self.pro_repo), "show", f"{BUILD.PRO_BUILD_REVISION}:files/{relative}",
+            ])
+            self.write(relative, contents)
+        (self.root / VENDOR / "wireless/sigma_test").mkdir()
+        BUILD.prepare_vendor_startup(self.root)
+
+    def write(self, relative, content):
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content if isinstance(content, bytes) else content.encode())
+        return path
+
+    def relocate(self, source):
+        return re.sub(r"/(?:etc|tmp|sys|var|proc|fhdata|usr/sbin)/", lambda m: str(self.root) + m[0], source)
+
+    def run_shell(self, source, **env):
+        return subprocess.run(
+            ["sh", "-c", self.relocate(source)], cwd=self.root, capture_output=True, text=True, timeout=10,
+            env=dict(os.environ, TEST_ROOT=str(self.root), PATH=f"{self.root}/bin:{os.environ['PATH']}", **env),
+        )
+
+    def mock(self, command, script, directory="bin"):
+        self.write(f"{directory}/{command}", f"#!/bin/sh\n{script}\n").chmod(0o755)
+
+    def test_driver_reads_own_calibration_and_wo_can_become_ready_after_handoff(self):
+        alias = self.root / VENDOR / "firmware" / CALIBRATION
+        self.assertEqual(alias.readlink(), Path(RUNTIME))
+        self.assertFalse((alias.parent / "MT7990_EEPROM.bin").exists())
+        self.assertFalse((self.root / VENDOR / "wireless/mediatek/e2p").exists())
+        self.assertIn(f"INDEX0_EEPROM_name={CALIBRATION}\n", (self.root / VENDOR / "wireless/l1profile.dat").read_text())
+        alias.unlink()
+        alias.symlink_to(self.root / RUNTIME.lstrip("/"))
+        factory = self.write("fhdata/wlan/e2p", b"fixture\0" * 123392)
+        self.write("sys/class/block/mmcblk0/device/cid", "fixture-cid\n")
+        self.write("sys/module/firmware_class/parameters/path", "")
+        self.write("proc/uptime", "48.81 50.42\n")
+        for name in ("ra0", "rai0"):
+            (self.root / f"sys/class/net/{name}").mkdir(parents=True)
+        calibration = self.root / "usr/sbin/lg6851f-public-calibration"
+        calibration.write_text(self.relocate(calibration.read_text()))
+        calibration.chmod(0o755)
+        for name in ("lg6851f-mwctl", "lg6851f-prepare-vendor-wireless"):
+            self.mock(name, ":", "usr/sbin")
+        for name in ("logger", "ucode", "sysctl", "modprobe", "sleep"):
+            self.mock(name, ":")
+        self.mock("uname", 'echo 6.18.44')
+        self.mock("insmod", f'''cmp "$TEST_ROOT/fhdata/wlan/e2p" "$TEST_ROOT/{VENDOR}/firmware/{CALIBRATION}" || exit 3
+test ! -L "$TEST_ROOT{RUNTIME}"''')
+        self.mock("ubus", '''test "$*" = 'call network.wireless up' || exit 3
+test ! -e "$TEST_ROOT/tmp/lg6851f-vendor618-ap-requested" || exit 3
+: > "$TEST_ROOT/request"''')
+        self.mock("dmesg", '''test -e "$TEST_ROOT/request" || exit 3
+if [ ! -e "$TEST_ROOT/polled" ]; then
+    : > "$TEST_ROOT/polled"
+    exit 0
+fi
+printf '%s\\n' 'wocpu is ready' 'wocpu is ready' ''')
+        run = self.run_shell((self.root / "usr/sbin/lg6851f-vendor618-start").read_text())
+        self.assertEqual(run.returncode, 0, (run.stdout, run.stderr))
+        self.assertIn("own EEPROM accessible to driver", run.stdout)
+        self.assertIn("WO log ready_events=2", run.stdout)
+        self.assertEqual(alias.read_bytes(), factory.read_bytes())
+        self.assertTrue((self.root / "tmp/lg6851f-vendor618-ap-requested").is_file())
+
+    def test_authentication_recovery_waits_for_ap_request(self):
+        source = (self.root / "usr/sbin/lg6851f-auth-recover").read_text()
+        function = re.search(r"^read_plan\(\) \{.*?^\}", source, re.M | re.S)[0]
+        self.mock("ubus", ': > "$TEST_ROOT/auth-status"')
+        self.mock("ucode", 'echo "PENDING 0"')
+        self.assertEqual(self.run_shell(function + "\nread_plan").returncode, 1)
+        self.assertFalse((self.root / "auth-status").exists())
+        self.write("tmp/lg6851f-vendor618-ap-requested", "")
+        self.assertEqual(self.run_shell(function + "\nread_plan").returncode, 0)
+        self.assertTrue((self.root / "auth-status").is_file())
+
+
+if __name__ == "__main__":
+    WirelessStartupTest.pro_repo = Path(sys.argv[1]).resolve()
+    unittest.main(argv=sys.argv[:1])
