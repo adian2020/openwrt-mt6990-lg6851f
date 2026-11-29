@@ -119,3 +119,7 @@ python3 scripts/lg6851f-build-pro-wireless.py \
 诊断服务在后台等待已挂载的共享 P46，然后在两分钟内采集五次 LAN2、LAN1/WAN、网桥、无线和 USB 控制器状态。报告保存无线启动阶段、只读的 netifd 和 hostapd 状态以及精选的网络日志。以太网 MAC 的固定链路载波可能一直显示已连接。外置 PHY 以已绑定的内核设备信息和电脑网卡的实际连接状态核对。
 
 报告存放在 P46 的 `lg6851f-pro-network-diag/boot-<启动ID>.txt`，最多八次启动。恢复到旧固件后可直接经 `/overlay/lg6851f-pro-network-diag/` 或实际 P46 挂载点读取。该目录独立于网页升级清理的运行日志和崩溃目录。采样只读网络与内核状态，使用系统已经挂载的 P46，不操作 A/B 控制状态。
+
+实验版 `078b7c2` 的 B 槽报告确认，厂商无线模块约在 46 秒加载完成，随后 `ubus call network.wireless up` 立刻返回 `4`（对象不存在）。到约 148 秒仍未出现 `br-lan`、`network.interface.lan` 或 `network.wireless`。用同一成品中的 ARM64 `netifd`、`ucode`、`ubusd` 和无线脚本离线复现了两个对象都未注册。驱动描述脚本能输出有效 JSON，但 `f.read("line")` 到文件尾返回 `null` 时未必设置文件错误，原 `while (!f.error())` 因此可能一直循环。[诊断镜像](https://github.com/adian2020/openwrt-mt6990-lg6851f/actions/runs/46158180826)
+
+修复按读取结果结束循环，保留所有有效驱动描述的解析，并由镜像流程核对打包后的 `utils.uc`。修复后，同一套 ARM64 程序在隔离环境的最小 LAN 配置下能注册两个对象，`status` 可读到双频无线和 LAN 状态。实机仍需验证 LAN2 实际链路、网桥通行与双频热点。报告里的 `eth0` 固定链路载波只能说明 MAC 侧状态。

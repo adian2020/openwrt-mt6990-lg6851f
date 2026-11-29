@@ -201,6 +201,7 @@ jobs:
             unsquashfs -cat "$rootfs" "usr/lib/lg6851f-vendor618/modules/${module##*/}" | cmp - "$module"
           done
           unsquashfs -cat "$rootfs" usr/sbin/lg6851f-hostapd | cmp - pro-wireless-verified/lg6851f-hostapd
+          unsquashfs -cat "$rootfs" lib/netifd/utils.uc | cmp - package/network/config/netifd/files/lib/netifd/utils.uc
           for runtime in etc/config/wireless etc/init.d/lg6851f-vendor618-prepare \
                          etc/init.d/lg6851f-pro-network-diag usr/sbin/lg6851f-pro-network-diag \
                          usr/sbin/lg6851f-vendor618-start usr/sbin/lg6851f-prepare-vendor-wireless \
