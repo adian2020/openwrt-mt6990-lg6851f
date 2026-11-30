@@ -25,6 +25,9 @@ class NativeLibraryTest(unittest.TestCase):
   lib.writejson(self.root/'files'/lib.META/'build.json',meta);lib.writejson(self.root/'files'/lib.META/'selection.json',{'fixture-app':'m'});(self.root/'files'/lib.META/'repositories.list').write_text(meta['repository_url']+'\n')
   for n in ['build.json','selection.json','repositories.list']:shutil.copy(self.root/'files'/lib.META/n,self.root/'rootfs'/lib.META/n)
   for dst in [self.root/'rootfs/etc/apk/keys/public-key.pem',self.root/'rootfs'/lib.META/'public-key.pem']:shutil.copy(self.root/'public-key.pem',dst)
+  (self.root/'rootfs'/lib.DIST_FEED).parent.mkdir()
+  (self.root/'rootfs'/lib.DIST_FEED).write_text('# Generic Snapshot feeds disabled\n')
+  (self.root/'rootfs'/lib.FIRMWARE_FEED).write_text(meta['repository_url']+'\n')
   (self.root/'files/etc').mkdir(exist_ok=True);(self.root/'files/etc/mt6990-plugin-versions.json').write_text('[]')
   (self.root/'rootfs/etc/apk/world').write_text('kernel=6.18.44-r1\n')
   for name,version,dep in [('kernel','6.18.44-r1',''),('fixture-lib','1-r0',''),('fixture-app','1-r0','fixture-lib'),('nikki','1-r0',''),('luci-app-nikki','1-r0',''),('luci-i18n-nikki-zh-cn','1-r0',''),('mihomo-meta','1-r0','')]:self.make_package(name,version,dep)
@@ -82,4 +85,12 @@ class NativeLibraryTest(unittest.TestCase):
   shutil.copy(self.root/'public-key.pem',self.root/'rootfs'/lib.META/'public-key.pem')
   (self.root/'rootfs'/lib.META/'build.json').write_text('{}')
   with self.assertRaises(ValueError):self.bundle()
+ def test_image_must_activate_its_signed_source_and_disable_generic_feeds(self):
+  feed=self.root/'rootfs'/lib.FIRMWARE_FEED
+  expected=feed.read_text()
+  feed.write_text(expected.replace('12345-1','12345-2'))
+  with self.assertRaisesRegex(ValueError,'Default APK source'):self.bundle()
+  feed.write_text(expected)
+  (self.root/'rootfs'/lib.DIST_FEED).write_text('https://downloads.openwrt.org/snapshots/targets/mediatek/mt6990/packages/packages.adb\n')
+  with self.assertRaisesRegex(ValueError,'Generic distribution APK sources'):self.bundle()
 if __name__=='__main__':unittest.main()

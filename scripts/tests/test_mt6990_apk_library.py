@@ -47,6 +47,8 @@ class SelectionTest(unittest.TestCase):
   lib.prepare(self.root,'adian2020/example','123-2',self.source)
   meta=lib.readjson(self.root/'files'/lib.META/'build.json');self.assertEqual(meta['snapshot'],'123-2')
   self.assertIn('/apk-lib-123-2/123-2/packages.adb',(self.root/'files'/lib.META/'repositories.list').read_text())
+  self.assertEqual((self.root/'files'/lib.FIRMWARE_FEED).read_text(),meta['repository_url']+'\n')
+  self.assertTrue(all(line.startswith('#') for line in (self.root/'files'/lib.DIST_FEED).read_text().splitlines()))
   with self.assertRaises(ValueError):lib.prepare(self.root,'adian2020/example','latest',self.source)
  def test_collect_refuses_conflicting_files_and_escaping_links(self):
   a=self.root/'bin/targets/mediatek/mt6990/packages';b=self.root/'bin/packages'/lib.ARCH/'base';a.mkdir(parents=True);b.mkdir(parents=True)
@@ -65,7 +67,8 @@ class RuntimeSetupTest(unittest.TestCase):
   self.idfile=self.root/'firmware-id';self.idfile.write_text('a'*40)
   (self.apk/'keys/public-key.pem').write_text('preserved old key');(self.apk/'arch').write_text('aarch64_cortex-a53\n')
   self.old='https://cdn.jsdelivr.net/gh/13179415360/openwrt-mt6990-lg6851f@760d829021769a0aff5d713e7316c7d36ff40c71/base/packages.adb\n'
-  (self.apk/'repositories.d/distfeeds.list').write_text(self.old+'https://custom.invalid/packages.adb\n')
+  self.snapshot='https://downloads.openwrt.org/snapshots/targets/mediatek/mt6990/packages/packages.adb\n'
+  (self.apk/'repositories.d/distfeeds.list').write_text(self.old+self.snapshot+'https://custom.invalid/packages.adb\n')
   (self.apk/'repositories.d/nikki.list').write_text('https://raw.githubusercontent.com/adian2020/example/nikki-apk/old/packages.adb\n')
   (self.apk/'repositories.d/customfeeds.list').write_text('custom retained')
   binary=self.root/'bin';binary.mkdir();jf=binary/'jsonfilter';jf.write_text('#!/usr/bin/python3\nimport sys,json\na=sys.argv\nv=json.load(open(a[a.index("-i")+1]));print(v[a[a.index("-e")+1][2:]])\n');jf.chmod(0o700)
@@ -80,7 +83,7 @@ class RuntimeSetupTest(unittest.TestCase):
   self.assertEqual((self.apk/'repositories.d/distfeeds.list').read_text(),'https://custom.invalid/packages.adb\n')
   self.assertEqual((self.apk/'repositories.d/customfeeds.list').read_text(),'custom retained')
   self.assertNotIn('/nikki-apk/',(self.apk/'repositories.d/nikki.list').read_text())
-  backup=(self.apk/'library-backups/123-2/distfeeds.list').read_text();self.assertIn(self.old,backup)
+  backup=(self.apk/'library-backups/123-2/distfeeds.list').read_text();self.assertIn(self.old+self.snapshot,backup)
   self.assertEqual(self.apply().returncode,0);self.assertEqual((self.apk/'library-backups/123-2/distfeeds.list').read_text(),backup)
  def test_invalid_identity_url_or_missing_rom_key_refuses_changes(self):
   original=(self.apk/'repositories.d/distfeeds.list').read_bytes()

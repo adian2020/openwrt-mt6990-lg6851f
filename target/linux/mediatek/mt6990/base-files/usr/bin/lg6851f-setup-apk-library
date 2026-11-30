@@ -32,14 +32,16 @@ done
 cp "$meta/public-key.pem" "$apk_root/keys/.lg6851f-build-$snapshot.tmp"
 chmod 644 "$apk_root/keys/.lg6851f-build-$snapshot.tmp"
 mv "$apk_root/keys/.lg6851f-build-$snapshot.tmp" "$apk_root/keys/lg6851f-build-$snapshot.pem"
-# Disable the project's older base/Nikki endpoints; do not delete custom repos.
+# Remove generated Snapshot feeds and the known legacy endpoints in managed files.
+# Explicitly configured custom repositories are left alone.
 for name in distfeeds.list nikki.list; do
  file="$apk_root/repositories.d/$name"
  [ -f "$file" ] || continue
  awk -v pinned='13179415360/openwrt-mt6990-lg6851f@760d829021769a0aff5d713e7316c7d36ff40c71/' \
      -v raw='13179415360/openwrt-mt6990-lg6851f/760d829021769a0aff5d713e7316c7d36ff40c71/' \
      -v nikki="/$repository/nikki-apk/" \
-     'index($0,pinned)==0 && index($0,raw)==0 && index($0,nikki)==0' "$file" > "$file.library-new"
+     '$0 !~ /^[[:space:]]*https?:\/\/downloads\.openwrt\.org\/snapshots\// &&
+      index($0,pinned)==0 && index($0,raw)==0 && index($0,nikki)==0' "$file" > "$file.library-new"
  mv "$file.library-new" "$file"
 done
 # Preserve architecture file unless the known old generic entry needs removal.

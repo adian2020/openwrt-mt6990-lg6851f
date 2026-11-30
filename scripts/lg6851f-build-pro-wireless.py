@@ -47,6 +47,35 @@ NETWORK_RUNTIME = (
 ) + tuple(f"www/luci-static/resources/{path}" for path in NETWORK_RESOURCES)
 BASE_MENU = "usr/share/luci/menu.d/luci-base.json"
 NETWORK_MENU = "usr/share/luci/menu.d/zz-lg6851f-pro-network.json"
+PRO_CONTROL_RUNTIME = (
+    "etc/config/lg6851f_fan", "etc/init.d/lg6851f-fan-control",
+    "usr/sbin/lg6851f-fan-control", "usr/share/rpcd/ucode/luci.pwmfan",
+    "usr/share/rpcd/acl.d/luci-app-pwmfan.json", "usr/share/luci/menu.d/luci-app-pwmfan.json",
+    "www/luci-static/resources/view/pwmfan/control_ui_v20261026_71.js",
+    "etc/config/lg6851f-cpufreq", "etc/init.d/lg6851f-cpufreq",
+    "usr/sbin/lg6851f-cpu-profile", "usr/libexec/rpcd/lg6851f.cpufreq",
+    "usr/share/luci/menu.d/luci-app-lg6851f-cpufreq.json",
+    "usr/share/rpcd/acl.d/luci-app-lg6851f-cpufreq.json",
+    "www/luci-static/resources/view/system/lg6851f-cpufreq-cards_v20261015_1.js",
+    "usr/share/rpcd/ucode/lg6851f.scan", "usr/sbin/lg6851f-channel-scan",
+    "www/luci-static/resources/view/status/channel_analysis_v20261021_27.js",
+    "etc/init.d/lg6851f-sta-uplink", "etc/hotplug.d/iface/99-lg6851f-sta-connected-route",
+    "etc/init.d/lg6851f_vendor_mlo_migrate", "usr/share/ucode/lg6851f/migrate-vendor-mlo.uc",
+    "etc/init.d/lg6851f_power_tiers", "usr/share/ucode/lg6851f/migrate-power-tiers.uc",
+    "etc/uci-defaults/zzz-lg6851f-power-tiers-20261020", "etc/init.d/lg6851f-wireless-warm",
+    "etc/init.d/lg6851f-power", "usr/sbin/lg6851f-miio-power",
+    "usr/sbin/lg6851f-memory-report", "usr/sbin/lg6851f-lan-accel",
+)
+PRO_CONTROL_SERVICES = (
+    ("S18", "lg6851f_vendor_mlo_migrate"), ("S18", "lg6851f_power_tiers"),
+    ("S19", "lg6851f-sta-uplink"), ("S20", "lg6851f-cpufreq"), ("K10", "lg6851f-cpufreq"),
+    ("S96", "lg6851f-fan-control"), ("K10", "lg6851f-fan-control"),
+    ("S96", "lg6851f-power"), ("K10", "lg6851f-power"), ("S99", "lg6851f-wireless-warm"),
+)
+STATUS_MENU = "usr/share/luci/menu.d/luci-mod-status.json"
+STATUS_ACL = "usr/share/rpcd/acl.d/luci-mod-status.json"
+SCAN_RESULTS = "usr/bin/lg6851f-scan-results"
+UPGRADE_EXCLUDES = "usr/share/lg6851f/upgrade-runtime.exclude"
 IMAGE_RUNTIME = (
     "etc/config/lg6851f_fair_qos", "etc/init.d/lg6851f_fair_qos", "usr/sbin/lg6851f-fair-qos",
     "etc/hotplug.d/ieee80211/10-wifi-detect",
@@ -284,17 +313,17 @@ def build_hostapd(args, includes, environment):
 def set_open_wireless_defaults(path):
     config = path.read_text()
     replacements = (
-        ("\toption encryption 'psk2'\n", "\toption encryption 'none'\n"),
-        ("\toption ssid 'LG6851F-PUBLIC-Pro-", "\toption ssid 'LG6851F-Pro-"),
-        ("\toption key 'PUBLIC-FIRSTBOOT-REPLACES-THIS'\n", ""),
+        ("\toption encryption 'psk2'\n", "\toption encryption 'none'\n", 2),
+        ("\toption ssid 'LG6851F-PUBLIC-Pro-2G'\n", "\toption ssid 'LG6851F-Pro'\n", 1),
+        ("\toption ssid 'LG6851F-PUBLIC-Pro-5G'\n", "\toption ssid 'LG6851F-Pro'\n", 1),
+        ("\toption key 'PUBLIC-FIRSTBOOT-REPLACES-THIS'\n", "", 2),
     )
-    for original, replacement in replacements:
-        if config.count(original) != 2:
+    for original, replacement, count in replacements:
+        if config.count(original) != count:
             raise ValueError("固定 Pro 的两组无线默认配置与预期不符")
         config = config.replace(original, replacement)
     if config.count("\toption htmode 'EHT80'\n") != 1:
         raise ValueError('固定 Pro 的 5 GHz 默认带宽与预期不符')
-    config = config.replace("\toption htmode 'EHT80'\n", "\toption htmode 'EHT160'\n")
     path.write_text(config)
 
 
@@ -457,11 +486,83 @@ done
     recovery.write_text(script.replace(plan, plan + ' [ -e /tmp/lg6851f-vendor618-ap-requested ] || return 1\n'))
 
 
+def stage_pro_controls(payload, materials):
+    worker = payload / SCAN_RESULTS
+    worker.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(materials / "scan-results.sh", worker)
+    worker.chmod(0o755)
+    defaults = payload / "etc/uci-defaults/97-lg6851f-pro-preferences"
+    shutil.copyfile(materials / "pro-preferences.sh", defaults)
+    defaults.chmod(0o755)
+
+    # The donor reserves wwan0/1. Leave explicitly configured static/bound
+    # interfaces in place when upgrading a router with existing settings.
+    uplink = payload / "etc/init.d/lg6851f-sta-uplink"
+    text = uplink.read_text()
+    anchors = {
+        'ensure_uplink() {\n\tlocal name="$1"': '''legacy_radio_binding() {
+	printf '%s\\n' "$1" | grep -Eq '^radio[01]\\.network[0-9]+$'
+}
+
+ensure_uplink() {
+	local name="$1" option binding''',
+        'safe_name "$name" || return 1\n\tif [ "$(uci -q get "network.$name")" != interface ]; then':
+            '''safe_name "$name" || return 1
+	case "$(uci -q get "network.$name" || :)" in ''|interface) ;; *) return 1;; esac
+	case "$(uci -q get "network.$name.proto" || :)" in ''|dhcp) ;; *) return 1;; esac
+	[ -z "$(uci -q get "network.$name.type" || :)" ] || return 1
+	for option in device ifname; do
+		binding=$(uci -q get "network.$name.$option" || :)
+		[ -z "$binding" ] || legacy_radio_binding "$binding" || return 1
+	done
+	if [ "$(uci -q get "network.$name")" != interface ]; then''',
+        '	ensure_uplink wwan0\n\tensure_uplink wwan1\n\tuplinks=" wwan0 wwan1"':
+            '''	uplinks=
+	for name in wwan0 wwan1; do
+		if ensure_uplink "$name"; then
+			uplinks="$uplinks $name"
+		fi
+	done''',
+        '	. /lib/functions.sh\n\t# Keep both':
+            '	local name\n\t. /lib/functions.sh\n\t# Keep both',
+        '	[ "$count" = 1 ] && candidate="$1"\n\tif ! valid_uplink "$candidate"; then candidate="$default_uplink"; fi':
+            '''	[ "$count" -le 1 ] || return 0
+	[ "$count" = 1 ] && candidate="$1"
+	if ! valid_uplink "$candidate"; then
+		case "$candidate" in
+			''|lan) ;;
+			wwan|wwan0|wwan1)
+				if [ -n "$(uci -q get "network.$candidate" || :)" ]; then
+					[ "$(uci -q get "network.$candidate.proto" || :)" = dhcp ] || return 0
+					legacy_radio_binding "$(uci -q get "network.$candidate.device" || :)" || return 0
+				fi ;;
+			*) [ -z "$(uci -q get "network.$candidate" || :)" ] || return 0 ;;
+		esac
+		candidate="$default_uplink"
+	fi''',
+        '''	device=$(uci -q get "network.$name.device")
+	case "$device" in
+		radio*.network*) ;;
+		*) return 0 ;;
+	esac
+	if ! uci -q show wireless | grep -q "\\.network='$name'"; then''':
+            '''	[ "$(uci -q get "network.$name.proto" || :)" = dhcp ] || return 0
+	device=$(uci -q get "network.$name.device" || :)
+	legacy_radio_binding "$device" || return 0
+	if ! uci -q show wireless | grep -E "^[^=]+\\.network=" | grep -Eq "(^|[='[:space:]])$name([[:space:]']|$)"; then''',
+    }
+    for before, after in anchors.items():
+        if text.count(before) != 1:
+            raise ValueError("固定 Pro 无线客户端配置迁移入口与预期不符")
+        text = text.replace(before, after, 1)
+    uplink.write_text(text)
+
+
 def stage_image(args, sources, environment):
     work = args.work_dir / "image-runtime"
     work.mkdir()
     extract_source(args.vendor_repo, work, PRO_BUILD_REVISION,
-                   [f"files/{path}" for path in (*IMAGE_RUNTIME, BASE_MENU)])
+                   [f"files/{path}" for path in (*IMAGE_RUNTIME, *PRO_CONTROL_RUNTIME, BASE_MENU, STATUS_MENU, STATUS_ACL)])
     payload = work / "files"
     base_menu = payload / BASE_MENU
     network_entry = json.loads(base_menu.read_text())["admin/network"]
@@ -477,6 +578,7 @@ def stage_image(args, sources, environment):
     prepare_vendor_startup(payload)
 
     materials = ROOT / "package/lg6851f/pro-material"
+    stage_pro_controls(payload, materials)
     for filename, where in (("vendor618-prepare.init", "etc/init.d/lg6851f-vendor618-prepare"),
                             ("prepare-vendor-wireless.sh", "usr/sbin/lg6851f-prepare-vendor-wireless"),
                             ("pro-network-diag.init", "etc/init.d/lg6851f-pro-network-diag"),
@@ -488,8 +590,41 @@ def stage_image(args, sources, environment):
     for order, name in (("S01", "lg6851f-vendor618-prepare"), ("S08", "lg6851f-pro-network-diag"),
                         ("S18", "turboacc"), ("S19", "lg6851f_hostapd"), ("S96", "lg6851f-qdisc"),
                         ("K20", "lg6851f_hostapd"), ("S95", "lg6851f-vendor618"),
-                        ("S99", "lg6851f-wifi-steering"), ("K01", "lg6851f-wifi-steering")):
+                        ("S99", "lg6851f-wifi-steering"), ("K01", "lg6851f-wifi-steering"),
+                        *PRO_CONTROL_SERVICES):
         (rc / (order + name)).symlink_to(f"../init.d/{name}")
+    preferences = "etc/uci-defaults/97-lg6851f-pro-preferences"
+    managed = (*IMAGE_RUNTIME, *PRO_CONTROL_RUNTIME, NETWORK_MENU, STATUS_MENU,
+               STATUS_ACL, SCAN_RESULTS, preferences, UPGRADE_EXCLUDES,
+               "usr/sbin/lg6851f-prepare-vendor-wireless", "etc/init.d/lg6851f-vendor618-prepare",
+               "etc/uci-defaults/99-lg6851f-fair-qos-enable",
+               "etc/uci-defaults/99-lg6851f-vendor-auto-qos", "etc/hotplug.d/iface/90-lg6851f-auto-qos-wan",
+               "etc/init.d/lg6851f-hnat-qos", "etc/init.d/ql_entry_auto_qos", "etc/init.d/ql_speed_monitor_mgr",
+               "etc/rc.d/K10lg6851f-hnat-qos", "etc/rc.d/K10ql_entry_auto_qos", "etc/rc.d/K11ql_speed_monitor_mgr",
+               "etc/rc.d/S99lg6851f-hnat-qos", "etc/rc.d/S99ql_entry_auto_qos", "etc/rc.d/S98ql_speed_monitor_mgr",
+               "usr/libexec/rpcd/luci.pwmfan", "usr/share/rpcd/ucode/lg6851f.cpufreq",
+               "etc/modules.d/85-lg6851f-cpufreq", "etc/modules.d/85-lg6851f_cpufreq_hw",
+               "lib/modules/6.18.44/lg6851f_cpufreq_hw.ko", "lib/modules/6.18.44/sch_cake.ko",
+               "etc/uci-defaults/98-lg6851f-apk-compatible-feeds", "usr/bin/lg6851f-setup-apk-library",
+               "etc/apk/repositories.d/firmware.list",
+               *(f"usr/share/mt6990-apk/{name}" for name in
+                 ("build.json", "public-key.pem", "repositories.list", "selection.json")),
+               *(f"etc/rc.d/{order}{name}" for order, name in PRO_CONTROL_SERVICES))
+    protected = set()
+    for path in managed:
+        if path.startswith("etc/config/"):
+            continue
+        staged = payload / path
+        if staged.is_dir() and not staged.is_symlink():
+            protected.update(str(file.relative_to(payload)) for file in staged.rglob("*")
+                             if file.is_file() or file.is_symlink())
+        else:
+            protected.add(path)
+    (payload / UPGRADE_EXCLUDES).parent.mkdir(parents=True, exist_ok=True)
+    (payload / UPGRADE_EXCLUDES).write_text("".join(
+        f"{path}\n" for path in sorted(protected)))
+    (args.work_dir / "pro-control-runtime.txt").write_text("\n".join(
+        (*PRO_CONTROL_RUNTIME, STATUS_MENU, STATUS_ACL, SCAN_RESULTS, preferences, UPGRADE_EXCLUDES)) + "\n")
 
     modules = payload / "usr/lib/lg6851f-vendor618/modules"
     modules.mkdir(parents=True)

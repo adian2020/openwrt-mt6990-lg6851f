@@ -45,8 +45,13 @@ do_mount_root() {
 		echo "- config restore -"
 		cp /etc/passwd /etc/group /etc/shadow /tmp
 		cd /
-		[ -f /sysupgrade.tgz ] && tar xzf /sysupgrade.tgz
-		[ -f /tmp/sysupgrade.tar ] && tar xf /tmp/sysupgrade.tar
+		# Experimental LG6851F images supply an exact path list from their
+		# running ROM. Restore user settings without overlaying the new code.
+		set --
+		[ ! -s /rom/usr/share/lg6851f/upgrade-runtime.exclude ] ||
+			set -- -X /rom/usr/share/lg6851f/upgrade-runtime.exclude
+		[ -f /sysupgrade.tgz ] && tar "$@" -xzf /sysupgrade.tgz
+		[ -f /tmp/sysupgrade.tar ] && tar "$@" -xf /tmp/sysupgrade.tar
 		missing_lines /tmp/passwd /etc/passwd >> /etc/passwd
 		missing_lines /tmp/group /etc/group >> /etc/group
 		missing_lines /tmp/shadow /etc/shadow >> /etc/shadow

@@ -153,6 +153,64 @@ printf 'qdisc %s %s root unlimited besteffort triple-isolate nonat nowash no-ack
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertTrue((self.root / "queue").read_text().startswith(f"qdisc {kind} {handle} root "))
 
+    def test_image_defaults_share_one_ssid_and_use_eht80_on_5_ghz(self):
+        source = subprocess.check_output([
+            "git", "-C", str(self.pro_repo), "show", f"{BUILD.PRO_BUILD_REVISION}:files/etc/config/wireless",
+        ])
+        config = self.write("etc/config/wireless", source)
+        BUILD.set_open_wireless_defaults(config)
+        actual = config.read_text()
+        self.assertEqual(actual.count("option ssid 'LG6851F-Pro'\n"), 2)
+        self.assertEqual(actual.count("option encryption 'none'\n"), 2)
+        self.assertNotIn("option key ", actual)
+        radio = actual.split("config wifi-device 'radio1'\n", 1)[1].split("config wifi-iface", 1)[0]
+        self.assertIn("option band '5g'\n", radio)
+        self.assertIn("option channel '44'\n", radio)
+        self.assertIn("option htmode 'EHT80'\n", radio)
+
+    def test_pro_control_overlay_preserves_explicit_uplink_bindings(self):
+        paths = (*BUILD.PRO_CONTROL_RUNTIME, BUILD.STATUS_MENU, BUILD.STATUS_ACL)
+        BUILD.extract_source(self.pro_repo, self.root, BUILD.PRO_BUILD_REVISION,
+                             [f"files/{name}" for name in paths])
+        payload = self.root / "files"
+        BUILD.stage_pro_controls(payload, BUILD.ROOT / "package/lg6851f/pro-material")
+        self.assertTrue((payload / BUILD.SCAN_RESULTS).stat().st_mode & 0o111)
+        sta = (payload / "etc/init.d/lg6851f-sta-uplink").read_text()
+        self.mock("uci", """if [ "$1" = -q ]; then shift; fi
+case "$1:$2" in
+get:network.wwan0|get:network.wwan1|get:network.custom) echo interface ;;
+ get:network.wwan0.proto) echo static ;;
+get:network.wwan1.proto|get:network.custom.proto|get:network.wwan.proto) echo dhcp ;;
+ get:network.wwan1.metric) echo 20 ;;
+ get:network.wwan1.device) echo radio1.network2 ;;
+get:network.custom.device) echo radio1.network2backup ;;
+get:network.wwan.device) echo radio0.network1 ;;
+show:wireless) echo "wireless.client.network='other' 'wwan'" ;;
+ get:*) exit 1 ;;
+ delete:network.wwan1.device) echo "$2" >> "$TEST_ROOT/changes" ;;
+ *) echo "unexpected: $*" >> "$TEST_ROOT/changes"; exit 1 ;;
+esac""")
+        result = self.run_shell(sta + '''
+ensure_uplink wwan0 && exit 9
+ensure_uplink custom && exit 10
+ensure_uplink wwan1 || exit 11
+remove_stale_uplink
+config_get_bool() { disabled=0; }
+config_get() {
+    case "$1" in
+        mode) mode=sta ;;
+        radio) radio=radio1 ;;
+        network) network=$SAVED_NETWORK ;;
+    esac
+}
+SAVED_NETWORK=wwan0
+migrate_iface client
+SAVED_NETWORK='wwan0 other'
+migrate_iface client
+''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "changes").read_text(), "network.wwan1.device\n")
+
 
 if __name__ == "__main__":
     WirelessStartupTest.pro_repo = Path(sys.argv[1]).resolve()

@@ -13,6 +13,8 @@ import tempfile
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 ARCH='aarch64_cortex-a55_neon-vfpv4'
 META='usr/share/mt6990-apk'
+DIST_FEED='etc/apk/repositories.d/distfeeds.list'
+FIRMWARE_FEED='etc/apk/repositories.d/firmware.list'
 
 def sha(path):return hashlib.sha256(path.read_bytes()).hexdigest()
 def readjson(path):return json.loads(path.read_text())
@@ -62,6 +64,11 @@ def prepare(root,repo,snapshot,source):
     url=f'https://raw.githubusercontent.com/{repo}/apk-lib-{snapshot}/{snapshot}/packages.adb'
     (folder/'repositories.list').write_text(url+'\n')
     writejson(folder/'build.json',dict(version=1,artifact_tag='apk-lib-'+snapshot,board='fiberhome,lg6851f',target='mediatek/mt6990',source_sha=source,snapshot=snapshot,repository=repo,architecture=ARCH,repository_url=url))
+    # The rootfs overlay replaces base-files' generic rolling Snapshot list.
+    feeds=root/'files'
+    (feeds/DIST_FEED).parent.mkdir(parents=True,exist_ok=True)
+    (feeds/DIST_FEED).write_text('# LG6851F uses the matching signed snapshot in firmware.list.\n')
+    (feeds/FIRMWARE_FEED).write_text(url+'\n')
     # These are legacy generated overlays, not the new immutable template.
     old=root/'files/etc/apk/repositories.d/nikki.list'
     if old.exists():old.unlink()
@@ -111,6 +118,10 @@ def bundle(root,out,rootfs,apk):
     if (rootfs/'etc/apk/keys/public-key.pem').read_bytes()!=key.read_bytes():raise ValueError('Image APK public key differs from library key')
     for name in ['build.json','selection.json','repositories.list']:
         if (rootfs/META/name).read_bytes()!=(root/'files'/META/name).read_bytes():raise ValueError('Image feed identity differs from library: '+name)
+    if (rootfs/FIRMWARE_FEED).read_text()!=expected_url+'\n':
+        raise ValueError('Default APK source differs from the signed snapshot')
+    if any(line.strip() and not line.lstrip().startswith('#') for line in (rootfs/DIST_FEED).read_text().splitlines()):
+        raise ValueError('Generic distribution APK sources are still active in the image')
     if (rootfs/META/'public-key.pem').read_bytes()!=key.read_bytes():raise ValueError('Read-only image library key differs from signing key')
     packages=collect_packages(root)
     out.parent.mkdir(parents=True,exist_ok=True)

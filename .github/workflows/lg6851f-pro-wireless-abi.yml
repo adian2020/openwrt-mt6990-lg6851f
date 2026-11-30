@@ -19,6 +19,7 @@ jobs:
     timeout-minutes: 360
     env:
       PRO_BUILD_REVISION: b942f071af127ece3d40321aca41f4f96f2ab800
+      HOMEPROXY_REVISION: fadaa676104f59ff6ace480a780a258d846d0aec
       JOBS: '4'
       LG6851F_PRO_WARP_IMAGE: '1'
       LG6851F_CCACHE: '1'
@@ -37,6 +38,13 @@ jobs:
           ref: ${{ env.PRO_BUILD_REVISION }}
           fetch-depth: 0
           path: pro-source
+          persist-credentials: false
+
+      - uses: actions/checkout@v4
+        with:
+          repository: immortalwrt/homeproxy
+          ref: ${{ env.HOMEPROXY_REVISION }}
+          path: package/vendor/luci-app-homeproxy
           persist-credentials: false
 
       - name: Install build dependencies
@@ -88,6 +96,7 @@ jobs:
           python3 scripts/tests/test_lg6851f_band_verify.py
           python3 scripts/tests/test_lg6851f_pro_wireless_start.py pro-source
           cp .config "$RUNNER_TEMP/lg6851f.config"
+          test "$(git -C package/vendor/luci-app-homeproxy rev-parse HEAD)" = "$HOMEPROXY_REVISION"
           ./scripts/feeds update -a
           cp "$RUNNER_TEMP/lg6851f.config" .config
           if grep -Eq '^CONFIG_PACKAGE_mihomo-alpha=[ym]$' .config; then
@@ -99,7 +108,9 @@ jobs:
           cp "$RUNNER_TEMP/lg6851f.config" .config
           sed -i -E 's/^(CONFIG_PACKAGE_kmod-mt(76|79)[^=]*)=[ym]$/# \1 is not set/' .config
           sed -i -E 's/^(CONFIG_PACKAGE_wpad-basic-mbedtls)=[ym]$/# \1 is not set/' .config
-          for package in ethtool kmod-mt6990-hwnat kmod-sched kmod-tcp-bbr libnl-core libnl-genl libopenssl wpad-mbedtls; do
+          for package in ethtool kmod-mt6990-hwnat kmod-sched kmod-tcp-bbr libnl-core libnl-genl libopenssl wpad-mbedtls \
+                         luci-app-homeproxy luci-i18n-homeproxy-zh-cn sing-box \
+                         kmod-lg6851f-cpufreq htop iperf3 uhttpd-mod-ucode; do
             sed -i -e "/^CONFIG_PACKAGE_${package}=/d" -e "/^# CONFIG_PACKAGE_${package} is not set$/d" .config
             printf 'CONFIG_PACKAGE_%s=y\n' "$package" >> .config
           done
@@ -120,6 +131,10 @@ jobs:
             grep -qx "CONFIG_PACKAGE_${package}=y" .config
           done
           for package in ethtool luci-mod-network luci-app-firewall rpcd-mod-iwinfo kmod-nf-nat kmod-lg6851f-ppe-stats kmod-sched kmod-sched-cake kmod-tcp-bbr; do
+            grep -qx "CONFIG_PACKAGE_${package}=y" .config
+          done
+          for package in luci-app-homeproxy luci-i18n-homeproxy-zh-cn sing-box \
+                         kmod-lg6851f-cpufreq htop iperf3 uhttpd-mod-ucode; do
             grep -qx "CONFIG_PACKAGE_${package}=y" .config
           done
           scan_patch=package/network/utils/iwinfo/patches/900-lg6851f-vendor618-scan.patch
@@ -155,8 +170,14 @@ jobs:
             test -s "$nat_dir/$source"
             sha256sum "$nat_dir/$source" >> "$RUNNER_TEMP/pro-nat-sources.sha256"
           done
+          cake_source="${kernels[0]}/net/sched/sch_cake.c"
+          test -s "$cake_source"
+          git -C pro-source show "$PRO_BUILD_REVISION:development-history/systemfix-source/systemfix-20261025-69-cake-boot-panic/source/sch_cake.c" > "$cake_source"
+          grep -q 'cake_alloc_tin' "$cake_source"
+          sha256sum "$cake_source" > "$RUNNER_TEMP/pro-cake-source.sha256"
           make -j"$JOBS" V=s CONFIG_CCACHE=y target/linux/compile
           sha256sum -c "$RUNNER_TEMP/pro-nat-sources.sha256"
+          sha256sum -c "$RUNNER_TEMP/pro-cake-source.sha256"
           readelf -SW "$nat_dir/nf_nat.ko" | grep -E ' __param +PROGBITS '
           readelf -p .rodata "$nat_dir/nf_nat.ko" | grep -E ' lg6851f_nat_mode$'
           make -j"$JOBS" V=s CONFIG_CCACHE=y package/kernel/mac80211/compile
@@ -221,6 +242,7 @@ jobs:
           export PATH="$RUNNER_TEMP/lg6851f-sign/bin:$PATH"
           ./scripts/mt6990-build-and-record.sh -j"$JOBS" V=s
           sha256sum -c "$RUNNER_TEMP/pro-nat-sources.sha256"
+          sha256sum -c "$RUNNER_TEMP/pro-cake-source.sha256"
           shopt -s nullglob
           roots=(build_dir/target-*/root-mediatek)
           kdirs=(build_dir/target-*/linux-mediatek_mt6990)
@@ -272,6 +294,11 @@ jobs:
           unsquashfs -cat "$rootfs" usr/libexec/lg6851f-openclash-firewall |
             cmp - package/vendor/luci-app-openclash/root/usr/libexec/lg6851f-openclash-firewall
           unsquashfs -cat "$rootfs" etc/config/lg6851f_fair_qos | grep -Ex "[[:space:]]*option enabled '0'" >/dev/null
+          test -x "${roots[0]}/usr/bin/sing-box"
+          test -x "${roots[0]}/etc/init.d/homeproxy"
+          unsquashfs -cat "$rootfs" usr/share/luci/menu.d/luci-app-homeproxy.json |
+            cmp - package/vendor/luci-app-homeproxy/root/usr/share/luci/menu.d/luci-app-homeproxy.json
+          unsquashfs -cat "$rootfs" etc/config/homeproxy | grep -Ex "[[:space:]]*option main_node 'nil'" >/dev/null
           for runtime in etc/config/wireless etc/init.d/lg6851f-vendor618-prepare \
                          etc/hotplug.d/ieee80211/10-wifi-detect \
                          etc/init.d/lg6851f-pro-network-diag usr/sbin/lg6851f-pro-network-diag \
@@ -288,6 +315,21 @@ jobs:
           while IFS= read -r runtime; do
             unsquashfs -cat "$rootfs" "$runtime" | cmp - "files/$runtime"
           done < build-pro-wireless/network-runtime.txt
+          while IFS= read -r runtime; do
+            unsquashfs -cat "$rootfs" "$runtime" | cmp - "files/$runtime"
+          done < build-pro-wireless/pro-control-runtime.txt
+          unsquashfs -cat "$rootfs" lib/modules/6.18.44/lg6851f_cpufreq_hw.ko > "$RUNNER_TEMP/pro-cpufreq.ko"
+          readelf -p .modinfo "$RUNNER_TEMP/pro-cpufreq.ko" | grep -F 'vermagic=6.18.44 '
+          unsquashfs -cat "$rootfs" lib/modules/6.18.44/sch_cake.ko > "$RUNNER_TEMP/pro-cake.ko"
+          readelf -p .modinfo "$RUNNER_TEMP/pro-cake.ko" | grep -F 'vermagic=6.18.44 '
+          for link in S18lg6851f_vendor_mlo_migrate S18lg6851f_power_tiers S19lg6851f-sta-uplink \
+                      S20lg6851f-cpufreq S96lg6851f-fan-control S96lg6851f-power S99lg6851f-wireless-warm; do
+            unsquashfs -ll "$rootfs" "etc/rc.d/$link" | grep -F "/etc/rc.d/$link -> ../init.d/${link:3}"
+          done
+          for path in usr/bin/htop usr/bin/iperf3 usr/lib/uhttpd_ucode.so \
+                      usr/lib/libmbedcrypto.so.16 usr/lib/libjson-c.so.5 lib/libgcc_s.so.1; do
+            test -e "${roots[0]}/$path"
+          done
           unsquashfs -ll "$rootfs" etc/rc.d/S18turboacc | grep -F '/etc/rc.d/S18turboacc -> ../init.d/turboacc'
           unsquashfs -cat "$rootfs" lib/modules/6.18.44/nf_nat.ko > "$RUNNER_TEMP/pro-image-nf_nat.ko"
           readelf -SW "$RUNNER_TEMP/pro-image-nf_nat.ko" | grep -E ' __param +PROGBITS '
@@ -320,6 +362,9 @@ jobs:
           test "${#kdirs[@]}" -eq 1
           for name in build.json public-key.pem selection.json; do
             unsquashfs -cat "${kdirs[0]}/root.squashfs" "usr/share/mt6990-apk/$name" | cmp - "$library/$name"
+          done
+          for name in distfeeds.list firmware.list; do
+            unsquashfs -cat "${kdirs[0]}/root.squashfs" "etc/apk/repositories.d/$name" | cmp - "files/etc/apk/repositories.d/$name"
           done
           unsquashfs -cat "${kdirs[0]}/root.squashfs" etc/apk/world | cmp - "$library/firmware.world"
           for slot in a b; do

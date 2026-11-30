@@ -27,19 +27,31 @@ if [ "$type0" = mac80211 ]; then
 	uci set wireless.radio1.type=vendor618
 fi
 
-# Rename only the unmodified, open LAN APs left by generic OpenWrt defaults.
-for radio in radio0 radio1; do
+# Migrate the pair of previous, open LAN defaults together. Saved names,
+# encryption and passwords belong to the user and must survive upgrades.
+old_default_ssid() {
+	local radio="$1" previous="$2" section ssid
 	section="wireless.default_$radio"
 	[ "$(uci -q get "$section" || :)" = wifi-iface ] &&
 		[ "$(uci -q get "$section.device" || :)" = "$radio" ] &&
 		[ "$(uci -q get "$section.mode" || :)" = ap ] &&
 		[ "$(uci -q get "$section.network" || :)" = lan ] &&
-		[ "$(uci -q get "$section.ssid" || :)" = OpenWrt ] &&
 		[ "$(uci -q get "$section.encryption" || :)" = none ] &&
-		[ -z "$(uci -q get "$section.key" || :)" ] || continue
-	case "$radio" in radio0) band=2G;; radio1) band=5G;; esac
-	uci set "$section.ssid=LG6851F-Pro-$band"
-done
+		[ -z "$(uci -q get "$section.key" || :)" ] || return 1
+	ssid="$(uci -q get "$section.ssid" || :)"
+	case "$ssid" in OpenWrt|"$previous") printf '%s\n' "$ssid";; *) return 1;; esac
+}
+
+if ssid0="$(old_default_ssid radio0 LG6851F-Pro-2G)" &&
+	ssid1="$(old_default_ssid radio1 LG6851F-Pro-5G)"; then
+	if [ "$ssid0:$ssid1" = LG6851F-Pro-2G:LG6851F-Pro-5G ] &&
+		[ "$(uci -q get wireless.radio1.channel || :)" = 44 ] &&
+		[ "$(uci -q get wireless.radio1.htmode || :)" = EHT160 ]; then
+		uci set wireless.radio1.htmode=EHT80
+	fi
+	uci set wireless.default_radio0.ssid=LG6851F-Pro
+	uci set wireless.default_radio1.ssid=LG6851F-Pro
+fi
 
 # Older images ran generic detection when the vendor wiphy appeared.
 for radio in radio2 radio3; do
