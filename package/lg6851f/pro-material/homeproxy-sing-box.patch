@@ -1,0 +1,10 @@
+diff --git a/Makefile b/Makefile
+--- a/Makefile
++++ b/Makefile
+@@ -8,5 +8,5 @@ LUCI_TITLE:=The modern ImmortalWrt proxy platform for ARM64/AMD64
+ LUCI_PKGARCH:=all
+ LUCI_DEPENDS:= \
+-	+sing-box \
++	sing-box \
+ 	+firewall4 \
+ 	+kmod-nft-tproxy \

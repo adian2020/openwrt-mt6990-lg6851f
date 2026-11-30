@@ -97,6 +97,10 @@ jobs:
           python3 scripts/tests/test_lg6851f_pro_wireless_start.py pro-source
           cp .config "$RUNNER_TEMP/lg6851f.config"
           test "$(git -C package/vendor/luci-app-homeproxy rev-parse HEAD)" = "$HOMEPROXY_REVISION"
+          # The runner explicitly selects full sing-box. Keep the APK dependency
+          # without selecting between conflicting Kconfig variants from HomeProxy.
+          git -C package/vendor/luci-app-homeproxy apply \
+            "$GITHUB_WORKSPACE/package/lg6851f/pro-material/homeproxy-sing-box.patch"
           ./scripts/feeds update -a
           cp "$RUNNER_TEMP/lg6851f.config" .config
           if grep -Eq '^CONFIG_PACKAGE_mihomo-alpha=[ym]$' .config; then
