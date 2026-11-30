@@ -9,6 +9,7 @@ const RAM='/tmp/lg6851fcell-traffic.json';
 const DISK=DATA+'/traffic.json';
 const POOL=DATA+'/sms.json';
 const JOBS='/tmp/lg6851fcell-jobs';
+const SMS_STATUS='/tmp/lg6851fcell-sms-status.json';
 const SELF='/usr/libexec/lg6851f-cellular';
 function directories() {mkdir(DATA,0700);mkdir(JOBS,0700);chmod(DATA,0700);chmod(JOBS,0700);}
 function quote(v) {return "'"+replace(''+v,"'","'\\''")+"'";}
@@ -138,7 +139,7 @@ export function traffic_set(op,value) {
  });
 }
 export function sms_get(revision) {
- let pool=read_json(POOL,C.sms_new()),job=read_json('/tmp/lg6851fcell-sms-status.json',{});
+ let pool=read_json(POOL,C.sms_new()),job=read_json(SMS_STATUS,{});
  let rev=''+pool.updated+':'+pool.next+':'+length(pool.messages);
  return {ok:1,messages:revision==rev?null:pool.messages,not_modified:revision==rev,revision:rev,updated:pool.updated,synced:pool.synced,job:job,capacity:2000};
 }
@@ -201,7 +202,7 @@ export function job_get(id) {
 export function queue(op,args) {
  directories();
  if(index(['sync','send'],op)<0)return {ok:0,error:'无效操作'};
- let status=read_json('/tmp/lg6851fcell-sms-status.json',{});
+ let status=read_json(SMS_STATUS,{});
  if(status.busy && time()-C.number(status.started,0)<120)return {ok:0,error:'短信操作正在进行'};
  if(op=='sync' && !args.force && time()-C.number(status.synced_me,0)<30)return {ok:1,cached:true};
  if(op=='sync' && index(['AUTO','ME','SM'],args.storage)<0)return {ok:0,error:'无效存储位置'};
@@ -213,19 +214,28 @@ export function queue(op,args) {
   if(time()-stamp>600)unlink(path);
  }
  atomic(JOBS+'/'+id+'.request',{op:op,args:args});
- system('PATH=/bin:/usr/bin:/sbin:/usr/sbin; export PATH; setsid nice -n 10 ucode '+quote(SELF)+' sms-job '+quote(id)+' >/dev/null 2>&1 </dev/null &');
+ let pending={...status,busy:true,id:id,started:time(),finished:null,error:null};
+ atomic(SMS_STATUS,pending);
+ let command=join(' ',map(['/usr/libexec/lg6851f-detach','/usr/bin/ucode',SELF,'sms-job',id],quote));
+ if(system(command+' >/dev/null 2>&1 </dev/null')!=0) {
+  unlink(JOBS+'/'+id+'.request');
+  let error='短信后台任务启动失败';
+  atomic(SMS_STATUS,{...pending,busy:false,finished:time(),error:error});
+  return {ok:0,error:error};
+ }
  return {ok:1,id:id,pending:true};
 }
 export function job_run(id) {
  if(!match(id??'',/^[0-9]+-[0-9]+$/))return;
  let request=read_json(JOBS+'/'+id+'.request',null);if(!request)return;
  let result=with_lock('sms',function(){
-  let status=read_json('/tmp/lg6851fcell-sms-status.json',{});
-  status.busy=true;status.started=time();status.id=id;atomic('/tmp/lg6851fcell-sms-status.json',status);
-  let r;try{r=request.op=='sync'?sms_sync(request.args.storage,request.args.force):sms_send(request.args.number,request.args.text);}catch(e){r={ok:0,error:''+e};}
-  status.busy=false;status.error=r.ok?null:r.error;status.finished=time();
-  if(r.ok && request.op=='sync' && request.args.storage!='SM')status.synced_me=time();
-  atomic('/tmp/lg6851fcell-sms-status.json',status);return r;
+  return request.op=='sync'?sms_sync(request.args.storage,request.args.force):sms_send(request.args.number,request.args.text);
  });
+ let status=read_json(SMS_STATUS,{});
+ if(status.id==id) {
+  status.busy=false;status.error=result.ok?null:result.error;status.finished=time();
+  if(result.ok && request.op=='sync' && request.args.storage!='SM')status.synced_me=time();
+  atomic(SMS_STATUS,status);
+ }
  atomic(JOBS+'/'+id+'.result',result);unlink(JOBS+'/'+id+'.request');
 }

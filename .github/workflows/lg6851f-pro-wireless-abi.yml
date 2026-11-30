@@ -99,7 +99,7 @@ jobs:
           cp "$RUNNER_TEMP/lg6851f.config" .config
           sed -i -E 's/^(CONFIG_PACKAGE_kmod-mt(76|79)[^=]*)=[ym]$/# \1 is not set/' .config
           sed -i -E 's/^(CONFIG_PACKAGE_wpad-basic-mbedtls)=[ym]$/# \1 is not set/' .config
-          for package in kmod-mt6990-hwnat kmod-sched kmod-tcp-bbr libnl-core libnl-genl libopenssl wpad-mbedtls; do
+          for package in ethtool kmod-mt6990-hwnat kmod-sched kmod-tcp-bbr libnl-core libnl-genl libopenssl wpad-mbedtls; do
             sed -i -e "/^CONFIG_PACKAGE_${package}=/d" -e "/^# CONFIG_PACKAGE_${package} is not set$/d" .config
             printf 'CONFIG_PACKAGE_%s=y\n' "$package" >> .config
           done
@@ -119,7 +119,7 @@ jobs:
           for package in kmod-cfg80211 kmod-mac80211 kmod-mt6990-hwnat libnl-core libnl-genl libopenssl libubox libubus libjson-c liblua wpad-mbedtls; do
             grep -qx "CONFIG_PACKAGE_${package}=y" .config
           done
-          for package in luci-mod-network luci-app-firewall rpcd-mod-iwinfo kmod-nf-nat kmod-lg6851f-ppe-stats kmod-sched kmod-sched-cake kmod-tcp-bbr; do
+          for package in ethtool luci-mod-network luci-app-firewall rpcd-mod-iwinfo kmod-nf-nat kmod-lg6851f-ppe-stats kmod-sched kmod-sched-cake kmod-tcp-bbr; do
             grep -qx "CONFIG_PACKAGE_${package}=y" .config
           done
           scan_patch=package/network/utils/iwinfo/patches/900-lg6851f-vendor618-scan.patch
@@ -244,6 +244,15 @@ jobs:
           unsquashfs -cat "$rootfs" lib/netifd/utils.uc | cmp - package/network/config/netifd/files/lib/netifd/utils.uc
           unsquashfs -cat "$rootfs" lib/netifd/proto/ql_datacall.sh | cmp - files/lib/netifd/proto/ql_datacall.sh
           unsquashfs -cat "$rootfs" lib/wifi/mac80211.uc | cmp - package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc
+          git -C pro-source show "$PRO_BUILD_REVISION:files/usr/sbin/lg6851f-net-affinity" |
+            cmp - target/linux/mediatek/mt6990/base-files/usr/sbin/lg6851f-net-affinity
+          unsquashfs -cat "$rootfs" usr/sbin/lg6851f-net-affinity |
+            cmp - target/linux/mediatek/mt6990/base-files/usr/sbin/lg6851f-net-affinity
+          test -x "${roots[0]}/usr/sbin/ethtool"
+          for entry in S99lg6851f-wifi-steering K01lg6851f-wifi-steering; do
+            unsquashfs -ll "$rootfs" "etc/rc.d/$entry" |
+              grep -F "/etc/rc.d/$entry -> ../init.d/lg6851f-wifi-steering"
+          done
           for catalog in autoreboot aurora-config upnp uugamebooster; do
             unsquashfs -cat "$rootfs" "usr/lib/lua/luci/i18n/$catalog.zh-cn.lmo" | wc -c | grep -Eq '^[1-9][0-9]*$'
           done
@@ -254,7 +263,10 @@ jobs:
           unsquashfs -cat "$rootfs" lib/modules/6.18.44/hwnat.ko > "$RUNNER_TEMP/pro-image-hwnat.ko"
           readelf -p .modinfo "$RUNNER_TEMP/pro-image-hwnat.ko" | grep 'parmtype=cpu_wifi_accel:bool' >/dev/null
           for runtime in lib/functions/lg6851f-modem-guard.sh etc/uci-defaults/99-lg6851f-web-defaults \
-                         usr/share/rpcd/ucode/luci.lg6851fslots; do
+                         usr/share/rpcd/ucode/luci.lg6851fslots \
+                         usr/share/ucode/luci/template/themes/aurora/header.ut \
+                         usr/share/ucode/lg6851f/cellular-engine.uc \
+                         www/luci-static/resources/view/modem5g/sms_v20261015_3.js; do
             unsquashfs -cat "$rootfs" "$runtime" | cmp - "files/$runtime"
           done
           unsquashfs -cat "$rootfs" usr/libexec/lg6851f-openclash-firewall |
@@ -263,6 +275,7 @@ jobs:
           for runtime in etc/config/wireless etc/init.d/lg6851f-vendor618-prepare \
                          etc/hotplug.d/ieee80211/10-wifi-detect \
                          etc/init.d/lg6851f-pro-network-diag usr/sbin/lg6851f-pro-network-diag \
+                         usr/libexec/lg6851f-detach \
                          usr/sbin/lg6851f-vendor618-start usr/sbin/lg6851f-prepare-vendor-wireless \
                          usr/sbin/lg6851f-auth-recover usr/sbin/lg6851f-public-calibration \
                          lib/netifd/wireless/vendor618.sh; do

@@ -126,6 +126,33 @@ printf '%s\\n' 'wocpu is ready' 'wocpu is ready' ''')
         self.assertEqual((self.root / "hotplug-actions").read_text().splitlines(),
                          ["config", "call network.wireless retry"])
 
+    def test_queue_type_change_replaces_owned_handle(self):
+        relative = "usr/sbin/lg6851f-qdisc"
+        source = subprocess.check_output([
+            "git", "-C", str(self.pro_repo), "show", f"{BUILD.PRO_BUILD_REVISION}:files/{relative}",
+        ])
+        script = self.write(relative, source)
+        BUILD.prepare_qdisc(script)
+        for name in ("fq_codel", "fq", "cake"):
+            (self.root / f"sys/module/sch_{name}").mkdir(parents=True)
+        (self.root / "sys/class/net/ccmni2").mkdir(parents=True)
+        self.write("queue", "qdisc cake a100: root\n")
+        self.mock("tc", '''state="$TEST_ROOT/queue"
+if [ "$2" = show ]; then cat "$state"; exit; fi
+[ "$1:$2:$3:$4:$5:$6" = qdisc:replace:dev:ccmni2:root:handle ] || exit 2
+set -- "$7" "$8"
+old_handle=$(awk '{print $3}' "$state")
+old_kind=$(awk '{print $2}' "$state")
+[ "$old_handle" != "$1" ] || [ "$old_kind" = "$2" ] || exit 22
+printf 'qdisc %s %s root unlimited besteffort triple-isolate nonat nowash no-ack-filter no-split-gso\n' "$2" "$1" > "$state"
+''')
+        for kind, handle in (("fq_codel", "a200:"), ("fq", "a100:"), ("cake", "a200:")):
+            with self.subTest(kind=kind):
+                self.write("proc/sys/net/core/default_qdisc", kind + "\n")
+                result = self.run_shell(script.read_text(), LG6851F_QDISC_LOCKED="1")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue((self.root / "queue").read_text().startswith(f"qdisc {kind} {handle} root "))
+
 
 if __name__ == "__main__":
     WirelessStartupTest.pro_repo = Path(sys.argv[1]).resolve()

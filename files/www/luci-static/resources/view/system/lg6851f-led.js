@@ -28,7 +28,9 @@ return view.extend({
 			rows.replaceChildren(...(status.leds || []).map(led => {
 				const mode = optionSelect(led.label + '模式', Object.keys(modes), led.mode, modes,
 					led.blink_available ? [] : ['blink']);
-				const color = optionSelect(led.label + '颜色', led.colors, led.color, colors);
+				const colorLabels = led.colors.length === 1
+					? { [led.colors[0]]: colors[led.colors[0]] + '（单色灯）' } : colors;
+				const color = optionSelect(led.label + '颜色', led.colors, led.color, colorLabels);
 				const rate = optionSelect(led.label + '闪烁间隔', Object.keys(intervals), led.interval, intervals);
 				const availability = () => {
 					mode.disabled = !led.available;

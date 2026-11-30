@@ -35,6 +35,8 @@ NETWORK_RUNTIME = (
     "etc/config/turboacc", "etc/init.d/turboacc",
     "etc/init.d/lg6851f-qdisc", "etc/hotplug.d/net/99-lg6851f-qdisc",
     "usr/sbin/lg6851f-qdisc", "usr/sbin/lg6851f-qdisc-retry",
+    "etc/init.d/lg6851f-wifi-steering", "etc/hotplug.d/net/99-lg6851f-wifi-steering",
+    "usr/sbin/lg6851f-wifi-steering",
     "usr/libexec/lg6851f-nat-mode", "usr/libexec/lg6851f-turboacc",
     "usr/share/luci/menu.d/luci-mod-network.json", "usr/share/luci/menu.d/luci-app-firewall.json",
     "usr/share/luci/menu.d/luci-app-turboacc.json",
@@ -333,6 +335,37 @@ def prepare_turboacc(path):
     path.write_text(source)
 
 
+def prepare_qdisc(path):
+    source = path.read_text()
+    old_handle = '  a1[0-9a-f][0-9a-f]:) owned=1;;'
+    old_replace = ''' if [ "$parent" = root ]; then
+  set -- root handle a100:
+ else
+  minor=${parent#*:}
+  case "$minor" in ''|*[!0-9a-fA-F]*) return 1;; esac
+  [ "${#minor}" -le 2 ] || return 1
+  handle=$(printf 'a1%02x:' "0x$minor") || return 1
+  set -- parent "$parent" handle "$handle"
+ fi'''
+    new_replace = ''' # Linux cannot graft a different qdisc kind with the existing handle.
+ local prefix=a1
+ case "$handle" in a1[0-9a-f][0-9a-f]:) prefix=a2;; esac
+ if [ "$parent" = root ]; then
+  set -- root handle "${prefix}00:"
+ else
+  minor=${parent#*:}
+  case "$minor" in ''|*[!0-9a-fA-F]*) return 1;; esac
+  [ "${#minor}" -le 2 ] || return 1
+  handle=$(printf '%s%02x:' "$prefix" "0x$minor") || return 1
+  set -- parent "$parent" handle "$handle"
+ fi'''
+    if source.count(old_handle) != 1 or source.count(old_replace) != 1:
+        raise ValueError('固定 Pro 队列管理的专用句柄与预期不符')
+    path.write_text(source.replace('our reserved a1xx handles', 'our reserved a1xx/a2xx handles', 1)
+                    .replace(old_handle, '  a[12][0-9a-f][0-9a-f]:) owned=1;;', 1)
+                    .replace(old_replace, new_replace, 1))
+
+
 def log_wireless_width(path):
     source = path.read_text()
     before = '  actual=$(iw dev "$vif" info | sed -n \'s/.*channel \\([0-9]*\\) .*/\\1/p\')'
@@ -439,6 +472,7 @@ def stage_image(args, sources, environment):
     set_open_wireless_defaults(payload / "etc/config/wireless")
     add_wifi_rate_generation(payload / "www/luci-static/resources/network.js")
     prepare_turboacc(payload / "usr/libexec/lg6851f-turboacc")
+    prepare_qdisc(payload / "usr/sbin/lg6851f-qdisc")
     log_wireless_width(payload / "lib/netifd/wireless/vendor618.sh")
     prepare_vendor_startup(payload)
 
@@ -453,7 +487,8 @@ def stage_image(args, sources, environment):
     rc.mkdir()
     for order, name in (("S01", "lg6851f-vendor618-prepare"), ("S08", "lg6851f-pro-network-diag"),
                         ("S18", "turboacc"), ("S19", "lg6851f_hostapd"), ("S96", "lg6851f-qdisc"),
-                        ("K20", "lg6851f_hostapd"), ("S95", "lg6851f-vendor618")):
+                        ("K20", "lg6851f_hostapd"), ("S95", "lg6851f-vendor618"),
+                        ("S99", "lg6851f-wifi-steering"), ("K01", "lg6851f-wifi-steering")):
         (rc / (order + name)).symlink_to(f"../init.d/{name}")
 
     modules = payload / "usr/lib/lg6851f-vendor618/modules"

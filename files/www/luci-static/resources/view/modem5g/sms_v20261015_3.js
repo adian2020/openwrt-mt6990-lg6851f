@@ -4,8 +4,8 @@
 'require ui';
 'require dom';
 'require lg6851f.theme_v20261015_1 as theme';
-const getPool=rpc.declare({object:'luci.lg6851fcell',method:'sms_get',params:['revision'],expect:{}});
-const syncPool=rpc.declare({object:'luci.lg6851fcell',method:'sms_sync',params:['storage','force'],expect:{}});
+const getPool=rpc.declare({object:'luci.lg6851fcell',method:'sms_get',params:['revision'],expect:{},reject:true});
+const syncPool=rpc.declare({object:'luci.lg6851fcell',method:'sms_sync',params:['storage','force'],expect:{},reject:true});
 const submit=rpc.declare({object:'luci.lg6851fcell',method:'sms_send',params:['number','text'],expect:{}});
 const job=rpc.declare({object:'luci.lg6851fcell',method:'job_get',params:['id'],expect:{}});
 const remove=rpc.declare({object:'luci.lg6851fcell',method:'sms_delete',params:['id'],expect:{}});
@@ -14,19 +14,28 @@ function confirmAction(title,text,action){ui.showModal(title,[E('p',{},[text]),E
 return view.extend({
  load(){return Promise.resolve();},
  note(text,error){this.notice.textContent=text||'';this.notice.classList.toggle('cell-error',!!error);},
- async reload(){
-  if(this.loading||this.stopped)return;this.loading=true;
-  try{const r=await getPool(this.revision||'');if(!r.ok)throw Error(r.error||'短信读取失败');
+ async reload(manual=false){
+  if(this.stopped)return;
+  if(manual)this.note('正在刷新本地短信…');
+  const request=this.loading ||= Promise.resolve().then(()=>getPool(this.revision||''));
+  try{const r=await request;if(!r.ok)throw Error(r.error||'短信读取失败');
    this.revision=r.revision;if(!r.not_modified){this.messages=r.messages||[];this.build();}
-   if(r.job?.busy&&!this.sending)this.note('正在后台同步短信…');
-   else if(r.job?.error&&!this.sending)this.note(r.job.error,true);
-  }catch(e){this.note(e.message,true);}finally{this.loading=false;}
+   if(!this.sending){
+    if(r.job?.busy)this.note('短信后台任务正在运行…');
+    else if(this.pendingSync && r.job?.id===this.pendingSync && r.job.finished){
+     this.pendingSync=null;this.note(r.job.error||'短信同步完成。',!!r.job.error);
+    }else if(manual)this.note('已刷新本地短信。');
+   }
+  }catch(e){this.note(e.message,true);}finally{if(this.loading===request)this.loading=null;}
  },
  async sync(storage,force){
-  if(this.syncing||this.sending)return;this.syncing=true;
+  if(this.syncing||this.sending){if(force)this.note('已有短信任务正在处理，请稍后再同步。');return;}
+  this.syncing=true;this.lastSync=Date.now();
+  if(force)this.note('正在提交 SIM 同步任务…');
   try{const r=await syncPool(storage,force);if(!r.ok)throw Error(r.error||'同步失败');
-   this.lastSync=Date.now();this.note(r.cached?'已刷新本地记录，模组同步仍在有效期内。':'正在后台同步，完成后自动更新；不会删除 SIM 短信。');
-  }catch(e){this.note(e.message,true);}finally{this.syncing=false;await this.reload();}
+   if(!r.cached){this.pendingSync=r.id;this.note('正在后台同步短信…');await this.reload();}
+   else if(force)this.note('已刷新本地短信。');
+  }catch(e){this.note(e.message,true);}finally{this.syncing=false;}
  },
  select(number){this.selected=number;this.number.value=number;this.build();},
  build(){
@@ -71,7 +80,7 @@ return view.extend({
   }catch(e){if(!this.stopped)this.note(e.message,true);}finally{this.sending=false;if(!this.stopped)this.sendButton.disabled=false;}
  },
  render(){
-  this.stopped=false;this.messages=[];this.lastSync=0;
+  this.stopped=false;this.messages=[];this.revision='';this.pendingSync=null;this.lastSync=0;
   this.number=E('input',{type:'tel','class':'sms-number',placeholder:'收件人：号码，如 10086 或 +86…',autocomplete:'off'});
   this.count=E('span',{});this.notice=E('div',{'class':'cell-inline-notice',role:'status','aria-live':'polite'});
   this.conversations=E('div',{'class':'sms-convs'},E('p',{'class':'cell-note'},['正在读取本地短信…']));this.thread=E('div',{'class':'sms-messages'});
@@ -81,8 +90,8 @@ return view.extend({
    E('link',{rel:'stylesheet',href:L.resource('lg6851f/control_v20261015_1.css')}),E('link',{rel:'stylesheet',href:L.resource('lg6851f/cellular_v20261015_1.css')}),
    E('h3',{},['短信',this.count]),this.number,
    E('div',{'class':'sms-toolbar'},[
-    E('button',{type:'button',click:async()=>{await this.reload();await this.sync('AUTO',false);}},['刷新']),
-    E('button',{type:'button',click:()=>this.sync('SM',true)},['从 SIM 同步']),
+    E('button',{type:'button',click:ui.createHandlerFn(this,()=>this.reload(true))},['刷新']),
+    E('button',{type:'button',click:ui.createHandlerFn(this,()=>this.sync('SM',true))},['从 SIM 同步']),
     E('button',{type:'button','class':'lg-danger',click:()=>confirmAction('清空本地池','删除设备中保存的本地短信，SIM 中的短信保留。再次从 SIM 同步可以重新导入。',async()=>{try{const r=await clearPool();if(!r.ok)throw Error(r.error||'清空失败');this.selected=null;await this.reload();this.note('本地池已清空。');}catch(e){this.note(e.message,true);}})},['清空本地池'])]),
    E('div',{'class':'sms-chat'},[this.conversations,E('div',{'class':'sms-thread'},[this.thread,E('div',{'class':'sms-compose'},[this.text,this.sendButton])])]),
    this.notice,E('p',{'class':'cell-note'},['短信保存在设备本地，重启和保留配置升级后仍可查看。发送沿用原厂 libqlril 接口；气泡右上角可删除本地单条。'])
