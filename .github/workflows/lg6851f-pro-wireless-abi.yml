@@ -311,10 +311,16 @@ jobs:
           unsquashfs -cat "$rootfs" usr/share/luci/menu.d/luci-app-homeproxy.json |
             cmp - package/vendor/luci-app-homeproxy/root/usr/share/luci/menu.d/luci-app-homeproxy.json
           unsquashfs -cat "$rootfs" etc/config/homeproxy | grep -Ex "[[:space:]]*option main_node 'nil'" >/dev/null
-          for path in usr/bin/docker usr/bin/dockerd usr/bin/containerd usr/bin/runc usr/bin/ttyd \
+          for path in usr/bin/docker usr/bin/dockerd usr/bin/containerd usr/sbin/runc usr/bin/ttyd \
                       usr/lib/docker/cli-plugins/docker-compose etc/init.d/dockerd etc/init.d/ttyd; do
-            test -x "${roots[0]}/$path"
-            unsquashfs -ll "$rootfs" "$path" | grep -F "/$path"
+            if ! test -x "${roots[0]}/$path"; then
+              echo "Missing or non-executable Docker component in the staging rootfs: /$path" >&2
+              exit 1
+            fi
+            if ! unsquashfs -ll "$rootfs" "$path" | grep -F "/$path"; then
+              echo "Missing Docker component in the SquashFS image: /$path" >&2
+              exit 1
+            fi
           done
           for path in usr/share/luci/menu.d/luci-app-dockerman.json usr/share/rpcd/acl.d/luci-app-dockerman.json; do
             unsquashfs -cat "$rootfs" "$path" | cmp - "feeds/luci/applications/luci-app-dockerman/root/$path"
