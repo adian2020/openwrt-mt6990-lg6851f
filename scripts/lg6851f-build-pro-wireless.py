@@ -606,6 +606,13 @@ def stage_image(args, sources, environment):
                "etc/modules.d/85-lg6851f-cpufreq", "etc/modules.d/85-lg6851f_cpufreq_hw",
                "lib/modules/6.18.44/lg6851f_cpufreq_hw.ko", "lib/modules/6.18.44/sch_cake.ko",
                "etc/uci-defaults/98-lg6851f-apk-compatible-feeds", "usr/bin/lg6851f-setup-apk-library",
+               "usr/bin/lg6851f-modem-lock", "usr/bin/lg6851f-modem-status",
+               "usr/libexec/lg6851f-dashboard.ucb", "usr/sbin/lg6851f-dashboard-sampler",
+               "usr/share/rpcd/ucode/fiberhomedash",
+               "www/luci-static/resources/view/modem5g/status_cells_ca_v20261021_27.js",
+               "www/luci-static/resources/view/fiberhome/home_stable_v20261026_71.js",
+               "www/luci-static/resources/lg6851f/dashboard_cache_v20261022_44.js",
+               "www/luci-static/resources/lg6851f/cells_v20261021_27.js",
                "etc/apk/repositories.d/firmware.list",
                *(f"usr/share/mt6990-apk/{name}" for name in
                  ("build.json", "public-key.pem", "repositories.list", "selection.json")),

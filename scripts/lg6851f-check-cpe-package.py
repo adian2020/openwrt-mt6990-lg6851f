@@ -120,7 +120,7 @@ for name in ('header.ut', 'footer.ut', 'sysauth.ut'):
 for name in ('main.css', 'login.css', 'images/logo.svg', 'fonts/lato-v24-latin-regular.woff2'):
     required(root/'www/luci-static/aurora'/name)
 for name in [
-    'usr/libexec/lg6851f-cellular', 'usr/libexec/lg6851f-dashboard.ucb',
+    'usr/libexec/lg6851f-cellular', 'usr/share/rpcd/ucode/fiberhomedash',
     'usr/share/ucode/lg6851f/cellular-ca.uc', 'usr/share/ucode/lg6851f/cellular-engine.uc',
     'usr/share/ucode/lg6851f/cellular-core.uc', 'usr/share/ucode/lg6851f/wireless-shared.uc',
     'usr/sbin/lg6851f-dashboard-sampler', 'usr/bin/lg6851f-ca-read',

@@ -9,6 +9,7 @@ readonly SAMPLE=/usr/bin/sample_nw
 readonly LOCK=/var/lock/luci-modem5g-control.lock
 readonly STATE=/etc/modem5g-lock.state
 readonly ACTIVE=/tmp/lg6851f-modem-control.active
+readonly RADIO_GENERATION=/tmp/lg6851f-modem-radio-generation
 readonly RECOVERY_LOCK=/var/lock/lg6851f-modem-recovery.lock
 readonly CLI=/usr/bin/mipc_wan_cli
 readonly LTE_ALLOWED='1 3 5 7 8 20 28 32 38 40 41 42 43 46'
@@ -108,11 +109,18 @@ wait_network_up() {
 }
 
 begin_transaction() {
+ local started
 	progress preparing
  [ "$RECOVERY_OWNED" = 1 ] || return 75
 	WAS_UP="$(network_up)"
 	TRANSACTION=1
-	printf 'PID=%s\nSTARTED=%s\n' "$$" "$(date +%s)" >"$ACTIVE"
+ started="$(date +%s)"
+ printf 'PID=%s\nSTARTED=%s\n' "$$" "$started" >"$ACTIVE"
+ # Invalidate observations taken before this transaction, including a
+ # same-RAT reconnect. A failed write can still have changed modem state.
+ if printf '%s:%s\n' "$started" "$$" >"$RADIO_GENERATION.new"; then
+  mv -f "$RADIO_GENERATION.new" "$RADIO_GENERATION"
+ fi
 	if [ "$WAS_UP" = true ]; then
 		/sbin/ifdown modem5g || return 70
 		waited=0

@@ -17,7 +17,7 @@ while :; do
  [ "$watch" -ge "$radio" ] || watch=$radio
  [ "$now" -ge "$watch" ] && [ $((now-watch)) -le 20 ] || break
  heartbeat
- ucode -g 4096 /usr/libexec/lg6851f-dashboard.ucb loop 8>&- &
+ ucode -g 4096 /usr/share/rpcd/ucode/fiberhomedash loop 8>&- &
  child=$!; started=$now; terminated=0
  while kill -0 "$child" 2>/dev/null; do
   heartbeat

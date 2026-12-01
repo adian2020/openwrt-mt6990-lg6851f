@@ -3,10 +3,10 @@
 
 // Display-only browser cache. No RPC, hardware query, router file or timer
 // survives leaving this view. Stored markup is reconstructed from safe nodes.
-var KEY='lg6851f.dashboard.display.v1', LIMIT=262144;
+var KEY='lg6851f.dashboard.display.v1', LIMIT=262144, RADIO_MAX_AGE=45000;
 var groups={
  signal:'rat bars op rsrp metric-chips',
- cell:'cellline radio-metrics lteanchor bw ca qci ambr reg neigh',
+ cell:'cellline radio-metrics lteanchor bw ca qci ambr reg',
  traffic:'dl ul rx tx spark-dl spark-ul',
  network:'ip apn sess dns lanip leases wleases carr plmn',
  system:'host uptime dot temps cpu cpu-bar ram ram-bar ram-sub disk disk-bar freqs ppe connections batt batt-l batt-kpi model fwos modem fwmodel fw',
@@ -14,6 +14,7 @@ var groups={
  identity:'imei imsi iccid', power:'plug-power'
 };
 var groupOf=Object.create(null);Object.keys(groups).forEach(function(g){groups[g].split(' ').forEach(function(id){groupOf[id]=g;});});
+function isRadio(id){return groupOf[id]==='signal'||groupOf[id]==='cell';}
 var tags=/^(DIV|SPAN|B|I|SMALL|BR|TABLE|TBODY|TR|TD|TH|SVG|G|PATH|POLYLINE|LINE|RECT)$/;
 var svgTags=/^(SVG|G|PATH|POLYLINE|LINE|RECT)$/;
 var attrs=/^(class|title|role|colspan|aria-[a-z-]+|d|points|viewBox|width|height|fill|stroke|stroke-width|x|y|x1|x2|y1|y2)$/;
@@ -45,10 +46,10 @@ function Cache(root){
  try{var raw=localStorage.getItem(KEY);if(raw&&raw.length<=LIMIT){var saved=JSON.parse(raw);if(saved&&saved.version===1){
   var scope=saved.scope;
   if(scope&&typeof scope==='object'&&!Array.isArray(scope)){
-   ['device','sim','wifiSample'].forEach(function(k){if(typeof scope[k]==='string'||typeof scope[k]==='number')this.scope[k]=scope[k];},this);
+   ['device','sim','wifiSample','radioEpoch','radioRat'].forEach(function(k){if(typeof scope[k]==='string'||typeof scope[k]==='number')this.scope[k]=scope[k];},this);
    this.scope.temps={};['CPU','蜂窝模组','WIFI温度'].forEach(function(k){var r=scope.temps?.[k];if(r&&Number.isFinite(r.value)&&r.value>=-50&&r.value<=200&&Number.isFinite(r.at)&&r.at>0&&r.at<=Date.now()+60000)this.scope.temps[k]=r;},this);
   }
-  Object.keys(saved.items||{}).forEach(function(id){var r=saved.items[id];if(groupOf[id]&&r&&Number.isFinite(r.at)&&r.at>0&&r.at<=Date.now()+60000&&r.tree)this.items[id]=r;},this);
+  Object.keys(saved.items||{}).forEach(function(id){var r=saved.items[id];if(groupOf[id]&&r&&Number.isFinite(r.at)&&r.at>0&&r.at<=Date.now()+60000&&r.tree&&(!isRadio(id)||(this.scope.radioEpoch&&Date.now()-r.at<=RADIO_MAX_AGE)))this.items[id]=r;},this);
  }}}catch(e){}
  Object.keys(this.items).forEach(function(id){this.restore(id);this.pending[id]=true;},this);
  // One fallback source per entry: keep the restored hero until a current
@@ -69,12 +70,11 @@ Cache.prototype.restore=function(id){
 };
 Cache.prototype.allowed=function(id,value){
  if(!groupOf[id])return true;
- if(this.holdSignal&&['signal','cell'].includes(groupOf[id]))return false;
+ if(this.holdSignal&&isRadio(id))return false;
  if(this.clear[groupOf[id]]){this.missing[id]=false;return true;}
  var plain=value==null?'':String(value).replace(/<[^>]*>/g,'').trim();
  var missing=!plain||/^--(?:\s*\/\s*--)*$/.test(plain);
  if(id==='cellline'&&!this.cell?.nr?.band&&!this.cell?.lte?.band)missing=true;
- if(id==='neigh'&&!this.cell?.current_cells?.length&&!this.cell?.neigh?.some(function(row){return row.serving;}))missing=true;
  if(id==='temps'&&this.info&&!['cpu','modem','wifi'].some(function(k){return this.info.temps?.[k]!=null&&Number.isFinite(Number(this.info.temps[k]));},this))missing=true;
  if(id==='radio-metrics'&&!['nr','lte'].some(function(k){return this.cell?.[k]?.dl_mcs!=null||this.cell?.[k]?.ul_mcs!=null;},this))missing=true;
  if(id==='metric-chips'&&!this.cell?.health?.signal_valid)missing=true;
@@ -86,7 +86,7 @@ Cache.prototype.allowed=function(id,value){
  return true;
 };
 Cache.prototype.remember=function(id){
- if(!groupOf[id]||this.missing[id]||(this.holdSignal&&['signal','cell'].includes(groupOf[id])))return;
+ if(!groupOf[id]||this.missing[id]||(this.holdSignal&&isRadio(id)))return;
  var el=this.node(id);if(!el)return;
  var at=this.stamps[groupOf[id]]||Date.now(),tree=serial(el,{n:1200});if(!tree)return;
  // SIM identifiers remain masked on disk even while the user reveals them.
@@ -96,10 +96,19 @@ Cache.prototype.remember=function(id){
  this.items[id]={at:at,tree:tree};this.pending[id]=false;this.dirty=true;
  if(!this.saveTimer&&!this.dead)this.saveTimer=setTimeout(function(){this.saveTimer=null;this.flush();}.bind(this),Math.max(1000,15000-(Date.now()-this.lastWrite)));
 };
+Cache.prototype.radioExpired=function(){
+ var signal=this.items.rsrp||this.items.rat;
+ return !!signal&&Date.now()-signal.at>RADIO_MAX_AGE;
+};
 Cache.prototype.context=function(cell,info){
  var now=Date.now();this.cell=cell||null;this.info=info||null;this.clear={};
  if(cell){
-  var confirmed=cell.cfun===0||['radio_off','not_registered'].includes(cell.error);
+  var confirmed=cell.cfun===0||['radio_off','not_registered','radio_switching'].includes(cell.error);
+  var epoch=cell.radio_epoch,act=cell.reg?.act;
+  var rat=cell.health?.registered?(act===7?'lte':[11,13,18,19].includes(act)?'nr':null):null;
+  if(epoch){if(this.scope.radioEpoch!==epoch)confirmed=true;this.scope.radioEpoch=epoch;}
+  if(rat){if(this.scope.radioRat&&this.scope.radioRat!==rat)confirmed=true;this.scope.radioRat=rat;}
+  if(!cell.health?.signal_valid&&this.radioExpired())confirmed=true;
   var sim=cell.ident?.iccid,device=cell.ident?.imei;
   function fingerprint(s){var h=2166136261;for(var n=0;n<s.length;n++)h=Math.imul(h^s.charCodeAt(n),16777619);return String(h>>>0);}
   if(sim){var key=fingerprint(String(sim));if(this.scope.sim&&this.scope.sim!==key)confirmed=true;this.scope.sim=key;}
@@ -114,7 +123,10 @@ Cache.prototype.context=function(cell,info){
   this.stamps.signal=Number.isFinite(age)&&age>=0?now-age*1000:now;
   var slow=Number(cell.metadata_ts||cell.ts),server=Number(info?.ts);
   this.stamps.cell=slow>0&&server>=slow?now-(server-slow)*1000:now;
-  if(confirmed){['signal','cell'].forEach(function(g){groups[g].split(' ').forEach(function(id){delete this.items[id];delete this.pending[id];},this);},this);}
+  if(confirmed){
+   Object.keys(groupOf).filter(isRadio).forEach(function(id){delete this.items[id];delete this.pending[id];},this);
+   this.dirty=true;
+  }
  }
  if(info){
   var age=Number(info.ts)-Number(info.info_ts||info.ts),at=now-Math.max(0,age||0)*1000;

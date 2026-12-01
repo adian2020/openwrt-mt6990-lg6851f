@@ -483,6 +483,9 @@ return view.extend({
 		if (this._stopped) return;
         if ((lane === 'status'||lane === 'snapshot')&&displayCache)Object.keys(displayCache.items).forEach(function(id){displayCache.pending[id]=true;});
         if (lane !== 'realtime'&&lane !== 'snapshot') return;
+        if (displayCache?.radioExpired()) {
+            this.update({info:this.lastInfo||{},cell:{error:'no_response',health:{}},radio_only:true});
+        }
 		var age = this._lastRealtimeAt ? Math.max(0, Math.round((Date.now() - this._lastRealtimeAt) / 1000)) : null;
 		var note = M.v('live-state');
 		if (note && !displayCache) { note.hidden = false; note.textContent = '刷新连接中断，正在重试' + (age != null ? ' · 上次成功 ' + age + ' 秒前' : ''); }
@@ -618,10 +621,10 @@ return view.extend({
         // A status-only paint may still carry lastCell from a previous visit.
         // Only the actual cellular lane may release the restored signal.
         if(displayCache)displayCache.context(st.radio_only?c:null,i);
-        // Cell availability also changes when fast signal validity changes.
-        // Compare actual rendered inputs, not just the slow AT timestamp.
-        var cellRowsKey = JSON.stringify([c && c.error, c && c.current_cells, c && c.neigh || []]);
-        if (!displayCache?.holdSignal && cellRowsKey !== this._cellRowsKey) {
+        // Current cells only follow the current radio snapshot. A retained
+        // signal or a browser cache cannot hold back an empty/new cell table.
+        var cellRowsKey = JSON.stringify([c?.radio_epoch,cells.current(c)]);
+        if ((st.radio_only || !this._realtimeStarted) && cellRowsKey !== this._cellRowsKey) {
             this._cellRowsKey = cellRowsKey;
             this.repaintNeigh();
         }
@@ -647,12 +650,12 @@ return view.extend({
 		var rsrp = sig.rsrp, rsrq = sig.rsrq, sinr = sig.sinr;
 		/* On 4G sig is the LTE block (the backend's sig_src prefers NR > LTE > CESQ); c.lte.sinr is the same source
 		 * at another timestamp -- only a fallback when sinr is missing, never shown next to it */
-		if (sinr == null && c && c.lte && !c.nr && c.lte.sinr != null) sinr = c.lte.sinr;
+		if (sinr == null && c?.health?.signal_valid && c.lte && !c.nr && c.lte.sinr != null) sinr = c.lte.sinr;
 		var label = M.qLabel(rsrp, rsrq, sinr), score = M.qScore({ rsrp: rsrp, rsrq: rsrq, sinr: sinr });
 		var col = M.qCol(M.qLevel(rsrp, rsrq, sinr));
 
 		var rat = '--';
-		if (c && !c.error) {
+		if (c?.health?.registered || (c && !c.error)) {
 			var nr = c.nr && c.nr.band && c.nr.serving !== false ? true : false;
 			var lte = c.lte && c.lte.band && c.lte.serving !== false ? true : false;
 			if (nr && lte) rat = '5G NSA';
@@ -663,7 +666,7 @@ return view.extend({
 			} else if (c.cfun === 0) rat = _('Radio off');
             else if([1,5,10].includes(c.reg?.stat)) {var act=c.operator?.act??c.reg?.act;rat=act===11?'5G SA':act===13?'5G NSA':act===7?'4G LTE':'--';}
 		}
-		if (c && c.error && (!displayCache?.items.rat || ['radio_off','not_registered'].includes(c.error))) { rat = ({ radio_off: _('Radio off'), not_registered: _('Not registered'), stale_signal: '信号待更新', signal_unavailable: '信号不可读取', registration_unavailable: '注册信息待更新', rpc_error: '管理连接中断' })[c.error] || _('No response'); col = M.qCol('poor'); }
+		if (c && c.error && !c.health?.registered && (!displayCache?.items.rat || displayCache.clear.signal)) { rat = ({ radio_off: _('Radio off'), not_registered: _('Not registered'), radio_switching: '正在切换网络', stale_signal: '信号待更新', signal_unavailable: '信号不可读取', registration_unavailable: '注册信息待更新', rpc_error: '管理连接中断' })[c.error] || _('No response'); col = M.qCol('poor'); }
 		var ratEl = M.v('rat');
 		if(!displayCache||displayCache.allowed('rat',rat)){ratEl.firstChild.nodeValue=rat;if(displayCache)displayCache.remember('rat');}
 		ratEl.style.color = col;

@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Exercise the Pro radio collector against simulated modem and RAM state."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+RPC = ROOT / "files/usr/share/rpcd/ucode/fiberhomedash"
+CA = ROOT / "files/usr/share/ucode/lg6851f/cellular-ca.uc"
+
+
+class RadioStatusTest(unittest.TestCase):
+    def run_radio(self, program, replies=None):
+        source = RPC.read_text().split("\n", 1)[1]
+        source = re.sub(r"^import .*?;$", "", source, flags=re.M)
+        start = source.index("function atrun(cmd)")
+        end = source.index("function atfind(", start)
+        source = source[:start] + '''
+function atrun(cmd) {
+ push(commands, cmd);
+ return replies[cmd] ?? '';
+}
+''' + source[end:]
+        source, marker, _ = source.partition("switch (cli_arg(0))")
+        self.assertTrue(marker)
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory) / "radio.uc"
+            fixture.write_text(f"import {{parse_ca, ca_view, ca_refresh_due, nr_arfcn_mhz, ca_primary_bandwidth}} from {json.dumps(str(CA))};\n" + '''
+let files = { '/proc/sys/kernel/random/boot_id': 'test-boot' }, mtimes = {}, commands = [];
+function readfile(path) { return files[path] ?? null; }
+function access(path) { return path in files; }
+function stat(path) { return access(path) ? {mtime:mtimes[path]??time()} : null; }
+function writefile(path, value) { files[path] = value; return length(value); }
+function rename(from, to) { files[to] = files[from]; delete files[from]; return true; }
+''' + source + program)
+            result = subprocess.run(
+                [os.environ.get("UCODE", "ucode"), "-D", "replies=" + json.dumps(replies or {}), str(fixture)],
+                text=True, capture_output=True, check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_extended_lte_cesq_uses_eps_even_with_old_nr_hint(self):
+        result = self.run_radio(r'''
+files[STATE]="RAT=5G\n";
+remember_radio(fast_radio());
+printf('%J', {commands, cell:build_cell()});
+''', {"AT+CESQ": "+CESQ: 10,99,255,255,18,43,255,255,255", "AT+CEREG?": "+CEREG: 2,1"})
+        self.assertEqual(result["commands"], ["AT+CESQ", "AT+CEREG?"])
+        cell = result["cell"]
+        self.assertEqual(cell["reg"]["act"], 7)
+        self.assertIsNone(cell["reg5g"])
+        self.assertEqual(cell["health"]["registered"], 1)
+        self.assertEqual(cell["sig"], {"rsrp": -97, "rsrq": -10.5, "sinr": None})
+
+    def test_nr_signal_can_use_registered_lte_anchor(self):
+        result = self.run_radio(r'''
+let sample=fast_radio();
+printf('%J', {commands,sample});
+''', {"AT+CESQ": "+CESQ: 10,99,255,255,18,43,64,60,66",
+      "AT+C5GREG?": "+C5GREG: 2,0", "AT+CEREG?": "+CEREG: 2,5"})
+        self.assertEqual(result["commands"], ["AT+CESQ", "AT+C5GREG?", "AT+CEREG?"])
+        self.assertEqual(result["sample"]["family"], "nr")
+        self.assertEqual(result["sample"]["reg"], 5)
+        self.assertEqual(result["sample"]["sig"]["rsrp"], -96)
+
+    def test_network_change_invalidates_vendor_and_dashboard_signal(self):
+        result = self.run_radio(r'''
+let t=time()-3;
+files[STATE]=sprintf("RAT=5G\nREGISTRATION=HOME\nUPDATED=%d\nREGISTRATION_TS=%d\nSIGNAL_TS=%d\nRSRP=-96\n",time(),t,t);
+let old={radio_context:radio_cache_scope(),ts:t,reg:1,signal_ts:t,signal_ok:1,
+ family:'nr',sig:{rsrp:-96},response_ts:t,reg_ts:t};
+files[FAST_CACHE]=sprintf('%J',old);
+files[RADIO_GENERATION]=sprintf('%d:13',time()-1);
+files[CONTROL_ACTIVE]='test transaction';
+let switching=build_cell();
+delete files[CONTROL_ACTIVE];
+let empty=build_cell();
+let prefill=build_cell(true), late=remember_radio(old);
+printf('%J',{switching,empty,prefill,late});
+''')
+        self.assertEqual(result["switching"]["error"], "radio_switching")
+        self.assertEqual(result["empty"]["health"]["registered"], 0)
+        self.assertIsNone(result["empty"]["sig"]["rsrp"])
+        self.assertIsNone(result["prefill"])
+        self.assertIsNone(result["late"])
+
+    def test_registered_lte_without_cesq_uses_recent_serving_measurement(self):
+        result = self.run_radio(r'''
+let t=time(), scope=cell_context().scope;
+remember_radio(fast_radio());
+let lte={serving:true,rat:'lte',band:3,pci:284,arfcn:1550,rsrp:-101,rsrq:-12,sinr:4};
+files[CACHE]=sprintf('%J',{radio_context:scope,ecell:[lte],ecell_ts:t});
+let current=build_cell();
+files[CACHE]=sprintf('%J',{radio_context:scope,ecell:[lte],ecell_ts:t-46});
+let expired=build_cell();
+printf('%J',{current,expired});
+''', {"AT+CESQ": "+CESQ: 99,99,255,255,255,255,255,255,255",
+      "AT+CEREG?": "+CEREG: 2,1"})
+        self.assertEqual(result["current"]["health"]["source"], "serving-cell")
+        self.assertEqual(result["current"]["sig"]["rsrp"], -101)
+        self.assertEqual(result["expired"]["health"]["registered"], 1)
+        self.assertEqual(result["expired"]["health"]["signal_valid"], 0)
+        self.assertIsNone(result["expired"]["sig"]["rsrp"])
+
+    def test_lte_current_table_rejects_old_nr_carriers(self):
+        result = self.run_radio(r'''
+let now=time();
+files[RADIO_GENERATION]=sprintf('%d:25',now-2);
+files[NATIVE_MODE_CACHE]="The current nwomde:\nQL_NW_MODE_LTE\n";
+mtimes[NATIVE_MODE_CACHE]=now-3;
+let stale_mode=lte_only_mode();
+let stale_epoch=cell_context().epoch;
+mtimes[NATIVE_MODE_CACHE]=now;
+let sample=remember_radio(fast_radio());
+let lte={serving:true,rat:'lte',band:3,pci:284,arfcn:1550,rsrp:-97};
+let nr={rat:'nr',band:78,pci:63,arfcn:633984};
+let slow={radio_context:cell_context().scope,ecell:[lte,nr],ecell_ts:now};
+files[CA_CACHE]=sprintf('%J',{radio_context:slow.radio_context,ts:now,
+ carriers:[{...lte,role:'pcc'},{...nr,role:'scc'}]});
+let waiting=build_cell();
+files[CACHE]=sprintf('%J',slow);
+let current=build_cell();
+printf('%J',{stale_mode,stale_epoch,commands,sample,waiting,current});
+''', {"AT+CESQ": "+CESQ: 10,99,255,255,18,43,64,60,66",
+      "AT+CEREG?": "+CEREG: 2,1"})
+        self.assertFalse(result["stale_mode"])
+        self.assertEqual(result["commands"], ["AT+CESQ", "AT+CEREG?"])
+        self.assertEqual(result["sample"]["family"], "lte")
+        self.assertNotEqual(result["waiting"]["radio_epoch"], result["stale_epoch"])
+        self.assertEqual(result["waiting"]["current_cells"], [])
+        self.assertEqual([(r["rat"], r["pci"], r["arfcn"]) for r in result["current"]["current_cells"]],
+                         [("lte", 284, 1550)])
+        self.assertTrue(any(r["rat"] == "nr" for r in result["current"]["neigh"]))
+
+    def test_auto_ecell_lte_metrics_survive_a_missing_cesq_snapshot(self):
+        result = self.run_radio(r'''
+let now=time();
+files[NATIVE_MODE_CACHE]="The current nwomde:\nQL_NW_MODE_WCDMA_LTE_NR5G\n";
+files[STATE]="RAT=5G\n";
+let slow={radio_context:cell_context().scope};
+let rawone='7,01,01,460,11,284,43,65,255,255,,46,255,,1550';
+let rawtwo='7,FF,FF,,,155,35,62,255,255,,255,255,,2452';
+let nr='11,01,01,460,11,63,55,65,255,255,,82,255,,633984';
+let measured=parse_ecell('+ECELL: 2,'+rawone+','+rawtwo);
+remember_ecell(slow,measured,now);
+files[CACHE]=sprintf('%J',slow);
+// The status daemon's LTE RAT arrives later. The observed cell has not changed.
+files[STATE]="RAT=4G\n";
+let cell=build_cell();
+printf('%J',{cell, truncated:parse_ecell('+ECELL: 2,'+rawone),
+ nr:parse_ecell('+ECELL: 1,'+nr)[0],
+ bands: map([0,2399,2400,2452,2649,2650],x=>band_of(x,7))});
+''')
+        self.assertIsNone(result["truncated"])
+        self.assertEqual(result["bands"], [1, None, 5, 5, 5, None])
+        self.assertEqual([result["nr"][k] for k in ("band", "rsrp", "rsrq", "sinr")],
+                         ["78", -101, -10.5, 18])
+        cell = result["cell"]
+        self.assertEqual(cell["health"]["signal_valid"], 0)
+        self.assertEqual([(c["band"], c["rsrp"], c["rsrq"], c["sinr"]) for c in cell["current_cells"]],
+                         [(3, -97, -10.5, 0)])
+        self.assertEqual([(c["band"], c["rsrp"], c["rsrq"], c["sinr"]) for c in cell["neigh"] if not c["serving"]],
+                         [(5, -105, -12, None)])
+
+    def test_lte_serving_only_retains_neighbors_only_for_same_cell_and_time_limit(self):
+        result = self.run_radio(r'''
+let now=time(), scope=cell_context().scope;
+let lte={rat:'lte',serving:true,band:3,pci:284,arfcn:1550,plmn:'46011',rsrp:-97};
+let neighbor={rat:'lte',serving:false,band:5,pci:155,arfcn:2452,rsrp:-104};
+let slow={radio_context:scope};
+remember_ecell(slow,[lte,neighbor],now-119);
+remember_ecell(slow,[lte],now);
+files[CACHE]=sprintf('%J',slow);
+let retained=build_cell();
+remember_ecell(slow,[lte],now+2);
+let expired=slow.ecell;
+remember_ecell(slow,[lte,neighbor],now);
+remember_ecell(slow,[{...lte,pci:285}],now+1);
+printf('%J',{retained,expired,changed:slow.ecell});
+''')
+        neighbor = result["retained"]["neigh"][1]
+        self.assertTrue(neighbor["retained"])
+        self.assertEqual(neighbor["rsrp"], -104)
+        self.assertEqual(len(result["expired"]), 1)
+        self.assertEqual([c["pci"] for c in result["changed"]], [285])
+
+    def test_current_lte_cell_fills_missing_metrics_only_from_serving_signal(self):
+        result = self.run_radio(r'''
+let now=time(), scope=cell_context().scope;
+remember_radio(fast_radio());
+let lte={rat:'lte',serving:true,band:3,pci:284,arfcn:1550,rsrp:null,rsrq:null,sinr:null};
+let other={rat:'lte',serving:false,band:5,pci:155,arfcn:2452,rsrp:null,rsrq:null,sinr:null};
+files[CACHE]=sprintf('%J',{radio_context:scope,ecell:[lte,other],ecell_ts:now});
+printf('%J',build_cell());
+''', {"AT+CESQ": "+CESQ: 10,99,255,255,18,43,255,255,255",
+      "AT+CEREG?": "+CEREG: 2,1"})
+        self.assertEqual(result["current_cells"][0]["rsrp"], -97)
+        self.assertEqual(result["current_cells"][0]["rsrq"], -10.5)
+        self.assertIsNone(result["neigh"][1]["rsrp"])
+
+    def test_auto_mode_tracks_observed_lte_and_nr_without_waiting_for_vendor_rat(self):
+        result = self.run_radio(r'''
+let now=time();
+files[NATIVE_MODE_CACHE]="The current nwomde:\nQL_NW_MODE_WCDMA_LTE_NR5G\n";
+files[STATE]="ICCID=test-sim\nRAT=5G\n";
+let sample=remember_radio(fast_radio());
+let auto_lte_scope=cell_context().scope;
+let lte={rat:'lte',serving:true,band:3,pci:284,arfcn:1550,plmn:'46011',rsrp:-97};
+let neighbor={rat:'lte',serving:false,band:5,pci:155,arfcn:2452,rsrp:-104};
+let slow={radio_context:auto_lte_scope};
+remember_ecell(slow,[lte,neighbor],now-15);
+remember_ecell(slow,[lte],now);
+let lte_snapshot=sprintf('%J',slow);
+files[CACHE]=lte_snapshot;
+files[CA_CACHE]=sprintf('%J',{radio_context:auto_lte_scope,ts:now,carriers:[{...lte,role:'pcc'}]});
+let before=build_cell();
+files[STATE]="ICCID=test-sim\nRAT=4G\n";
+let lte_observed=build_cell();
+replies['AT+CESQ']='+CESQ: 10,99,255,255,18,43,64,60,66';
+remember_radio(fast_radio());
+let nr_wait=build_cell();
+let nr={rat:'nr',serving:true,band:78,pci:63,arfcn:633984,plmn:'46011',rsrp:-96};
+slow={radio_context:cell_context().scope};
+remember_ecell(slow,[nr],now);
+files[CACHE]=sprintf('%J',slow);
+let nr_observed=build_cell();
+replies['AT+CESQ']='+CESQ: 10,99,255,255,18,43,255,255,255';
+remember_radio(fast_radio());
+files[CACHE]=lte_snapshot;
+printf('%J',{sample,before,lte_observed,nr_wait,nr_observed,lte_return:build_cell()});
+''', {"AT+CESQ": "+CESQ: 10,99,255,255,18,43,255,255,255",
+      "AT+CEREG?": "+CEREG: 2,1", "AT+C5GREG?": "+C5GREG: 2,1"})
+        self.assertEqual(result["sample"]["family"], "lte")
+        cell = result["lte_observed"]
+        self.assertEqual(cell["radio_epoch"], result["before"]["radio_epoch"])
+        self.assertEqual([r["band"] for r in cell["current_cells"]], [3])
+        self.assertEqual([(r["band"], r["rsrp"], r["retained"]) for r in cell["neigh"] if not r["serving"]],
+                         [(5, -104, True)])
+        self.assertNotEqual(result["nr_wait"]["radio_epoch"], cell["radio_epoch"])
+        self.assertEqual(result["nr_wait"]["current_cells"], [])
+        self.assertEqual(result["nr_wait"]["neigh"], [])
+        self.assertEqual([r["band"] for r in result["nr_observed"]["current_cells"]], [78])
+        self.assertEqual(result["lte_return"]["reg"]["act"], 7)
+        self.assertNotEqual(result["lte_return"]["radio_epoch"], cell["radio_epoch"])
+        self.assertEqual(result["lte_return"]["current_cells"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

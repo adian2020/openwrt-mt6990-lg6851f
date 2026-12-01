@@ -63,13 +63,14 @@ at_query() {
 }
 
 reuse_shared_signal() {
- local text stamp ok registered value age current
+ local text stamp ok registered value age current generation family
  [ -r /tmp/fiberhomedash.fast.json ] || return 1
  text="$(cat /tmp/fiberhomedash.fast.json 2>/dev/null)"
  json_load "$text" 2>/dev/null || return 1
  json_get_var stamp signal_ts
  json_get_var ok signal_ok
  json_get_var registered reg
+ json_get_var family family
  case "$stamp" in ''|*[!0-9]*)return 1;;esac
  case "$registered" in 1|5|10) ;;*)return 1;;esac
  [ "$ok" = 1 ] || return 1
@@ -77,11 +78,15 @@ reuse_shared_signal() {
  # current clock, not the loop-start timestamp before those blocking reads.
  current="$(date +%s)";case "$current" in ''|*[!0-9]*)return 1;;esac
  age=$((current-stamp));[ "$age" -ge 0 ] && [ "$age" -le 10 ] || return 1
+ generation="$(cat /tmp/lg6851f-modem-radio-generation 2>/dev/null)"
+ generation=${generation%%:*}
+ case "$generation" in ''|*[!0-9]*) ;; *) [ "$stamp" -gt "$generation" ] || return 1;; esac
  json_select sig 2>/dev/null || return 1
  json_get_var value rsrp
  case "$value" in ''|*[!0-9.-]*)return 1;;esac
  RSRP=${value%.*}
  SIGNAL_TS=$stamp
+ SIGNAL_FAMILY=$family
  json_get_var RSRQ rsrq
  json_get_var SINR sinr
  SIGNAL="CESQ RSRP=$RSRP RSRQ=$RSRQ SINR=$SINR"
@@ -123,6 +128,7 @@ write_state() {
 	{
 		printf 'UPDATED=%s\n' "$(date +%s)"
         printf 'SIGNAL_TS=%s\n' "$SIGNAL_TS"
+        printf 'SIGNAL_FAMILY=%s\n' "$SIGNAL_FAMILY"
         printf 'REGISTRATION_TS=%s\n' "$REGISTRATION_TS"
         printf 'RADIO_TS=%s\n' "$RADIO_TS"
 		printf 'UP=%s\n' "$UP"
@@ -134,6 +140,7 @@ write_state() {
 		printf 'REGISTERED=%s\n' "$REGISTERED"
 		printf 'RAT=%s\n' "$RAT"
 		printf 'RAT_RAW=%s\n' "$RAT_RAW"
+		printf 'RAT_TS=%s\n' "$RAT_TS"
 		printf 'SIGNAL=%s\n' "$SIGNAL"
 		printf 'RSRP=%s\n' "$RSRP"
 		printf 'RADIO=%s\n' "$RADIO"
@@ -151,7 +158,7 @@ write_state() {
 trap 'rm -f "$STATE_NEW"; exit 0' TERM INT EXIT
 sleep "$start_delay"
 
-SIGNAL_TS= REGISTRATION_TS= RADIO_TS=
+SIGNAL_TS= SIGNAL_FAMILY= REGISTRATION_TS= RADIO_TS=
 last_registration=$(( -registration_interval ))
 last_radio=$(( -radio_interval ))
 last_identity=$(( -identity_interval ))
@@ -161,6 +168,7 @@ REGISTRATION=unknown
 REGISTERED=NO
 RAT=UNKNOWN
 RAT_RAW=
+RAT_TS=
 SIGNAL=
 RSRP=
 RADIO=
@@ -210,6 +218,7 @@ while :; do
 		if [ -n "$value" ]; then
 			RAT_RAW="$(clean_value "$value")"
 			case "$RAT_RAW" in *5G*) RAT=5G ;; *4G*|*LTE*) RAT=4G ;; *) RAT=OTHER ;; esac
+			RAT_TS="$(date +%s)"
 		fi
   # Avoid the vendor getter's known duplicate free and its extra MIPC wakeup.
   # CESQ uses the existing bounded atcid transport and is decoded below.
@@ -243,15 +252,27 @@ while :; do
 		if [ -n "$parsed" ]; then
 			CESQ="$parsed"
 			RSSI="$(printf '%s\n' "$parsed" | awk -F, '{ gsub(/ /, "", $1); if ($1 >= 0 && $1 <= 63) printf "%d", $1 - 110 }')"
-			# This MT6990 firmware appends 5G SS-RSRQ, SS-RSRP and
-			# SS-SINR as fields 7..9.  Their 3GPP ranges are respectively
-			# -43..20 dB, -156..-31 dBm and -23..40 dB.  Fall back to
-			# standard LTE CESQ fields 5..6 only for a six-field response.
-			RSRQ="$(printf '%s\n' "$parsed" | awk -F, '{ if (NF >= 9 && $7 >= 0 && $7 <= 127) printf "%.1f", ($7 / 2) - 43; else if (NF == 6 && $5 >= 0 && $5 <= 34) printf "%.1f", ($5 / 2) - 19.5 }')"
-			cesq_rsrp="$(printf '%s\n' "$parsed" | awk -F, '{ if (NF >= 9 && $8 >= 0 && $8 <= 127) printf "%d", $8 - 156; else if (NF == 6 && $6 >= 0 && $6 <= 97) printf "%d", $6 - 140 }')"
-			SINR="$(printf '%s\n' "$parsed" | awk -F, '{ if (NF >= 9 && $9 >= 0 && $9 <= 127) printf "%.1f", ($9 / 2) - 23 }')"
-			[ -n "$cesq_rsrp" ] && { RSRP="$cesq_rsrp"; SIGNAL_TS="$(date +%s)"; }
-			SIGNAL="CESQ RSRP=$RSRP RSRQ=$RSRQ SINR=$SINR"
+			# Extended replies still contain LTE RSRQ/RSRP in fields 5/6.
+			decoded="$(printf '%s\n' "$parsed" | awk -F, '
+				function valid(v, max) { return v ~ /^[0-9]+$/ && v <= max }
+				{
+					gsub(/[[:space:]]/, "")
+					if (NF >= 9 && valid($8, 127)) {
+						printf "nr;%d;%s;%s", $8 - 156,
+							valid($7, 127) ? sprintf("%.1f", $7 / 2 - 43) : "",
+							valid($9, 127) ? sprintf("%.1f", $9 / 2 - 23) : ""
+					} else if (NF >= 6 && valid($6, 97)) {
+						printf "lte;%d;%s;", $6 - 140,
+							valid($5, 34) ? sprintf("%.1f", $5 / 2 - 19.5) : ""
+					}
+				}')"
+			if [ -n "$decoded" ]; then
+				IFS=';' read -r SIGNAL_FAMILY RSRP RSRQ SINR <<EOF
+$decoded
+EOF
+				SIGNAL_TS="$(date +%s)"
+				SIGNAL="CESQ RSRP=$RSRP RSRQ=$RSRQ SINR=$SINR"
+			fi
 		fi
 		last_detail="$(mono)"
   fi

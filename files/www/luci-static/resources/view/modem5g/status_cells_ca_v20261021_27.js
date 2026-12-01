@@ -27,6 +27,10 @@ function nativeState(data) {
 function modeOf(s){if(s.nw==='QL_NW_MODE_LTE')return'lte';if(s.disable==='DISABLE_NSA'&&s.nw==='QL_NW_MODE_NR5G')return'sa';if(s.disable==='DISABLE_SA')return'nsa';return s.nw?'auto':'';}
 function text(v,suffix){return v==null?'--':String(v)+(suffix||'');}
 function cellRows(c){return sharedCells.all(c);}
+function bandLabel(row){
+ const rat=row.rat==='nr'?'NR':'LTE';
+ return /^[1-9][0-9]*$/.test(String(row.band))?rat+' · '+(row.rat==='nr'?'n':'B')+row.band:rat+' · 频段未确认';
+}
 
 
 return view.extend({
@@ -198,22 +202,31 @@ return view.extend({
   this.status=st;const c=st.cell||{},healthy=c.health?.signal_valid;
   const plmn=c.operator?.plmn||'',operator=M.PLMN_CN?.[plmn.slice(0,5)]||c.operator?.name||plmn||'运营商未知';
   const nrServing=c.nr&&c.nr.serving!==false,lteServing=c.lte&&c.lte.serving!==false;
-  const rat=healthy?(nrServing?(lteServing?'5G NSA':'5G SA'):lteServing?'4G LTE':'已注册'):'模组未就绪 / 未注册';
+  const registered=c.health?.registered??[1,5,10].includes(c.reg?.stat),act=c.reg?.act;
+  let rat;
+  if(registered){
+   rat=nrServing?(lteServing?'5G NSA':'5G SA'):act===13?'5G NSA':act===11?'5G SA':lteServing||act===7?'4G LTE':'已注册';
+   if(!healthy)rat+=' · 信号待更新';
+  }else if(c.error==='radio_switching')rat='正在切换网络';
+  else if(c.error==='radio_off')rat='射频已关闭';
+  else if(c.error==='not_registered')rat='未注册';
+  else rat='正在读取驻网状态';
   this.el('network').textContent=c.error==='status_rpc_error'?'状态暂不可用':rat+' · '+operator;
   this.el('rsrp').textContent=text(healthy?c.sig?.rsrp:null);
   this.el('rsrq').textContent=text(healthy?c.sig?.rsrq:null);
   this.el('sinr').textContent=text(healthy?c.sig?.sinr:null);
   this.cells=cellRows(c);
   const known=this.cells.find(x=>x.serving);
-  this.el('serving').textContent=known?`${known.rat==='nr'?'NR':'LTE'} 服务小区 · ${known.rat==='nr'?'n':'B'}${known.band||'--'} · PCI ${known.pci??'--'} · ARFCN ${known.arfcn??'--'}${known.bw_mhz?' · '+known.bw_mhz+' MHz':''}`:'暂无新鲜服务小区信息';
+  this.el('serving').textContent=known?`${bandLabel(known)} · 服务小区 · PCI ${known.pci??'--'} · ARFCN ${known.arfcn??'--'}${known.bw_mhz?' · '+known.bw_mhz+' MHz':''}`:'暂无新鲜服务小区信息';
   const caSignature=JSON.stringify([c.ca?.valid,c.ca?.reason,c.ca?.ts,c.ca?.carriers]);
   if(this._caSignature!==caSignature){this.el('ca-rows').replaceChildren(...CA.rows(c.ca));this._caSignature=caSignature;}
   this.updateLockDisplay();
-  const body=this.el('cells'),signature=JSON.stringify(this.cells.map(r=>[r.active,r.serving,r.rat,r.band,r.pci,r.arfcn,r.rsrp,r.rsrq,r.sinr]));
+  const signature=JSON.stringify(this.cells.map(r=>[r.active,r.serving,r.rat,r.band,r.pci,r.arfcn,r.rsrp,r.rsrq,r.sinr,r.retained]));
   if(this._cellsSignature!==signature){
+   this.el('neighbors-note').hidden=!this.cells.some(row=>!row.active&&row.retained);
    for(const [id,serving] of [['cells',true],['neighbors',false]]){
     const items=this.cells.filter(row=>row.active===serving);
-    this.el(id).replaceChildren(...(items.length?items.map(row=>E('tr',{'data-cell':'1',click:()=>this.chooseCell(row)},[`${row.rat==='nr'?'NR · n':'LTE · B'}${row.band||'--'}`,row.pci,row.arfcn,text(row.rsrp),text(row.rsrq),text(row.sinr)].map(v=>E('td',{},String(v))))):[E('tr',{},E('td',{colspan:6},serving?'当前没有服务小区测量数据':'当前没有邻区测量数据'))]));
+    this.el(id).replaceChildren(...(items.length?items.map(row=>E('tr',{'data-cell':'1',click:()=>this.chooseCell(row)},[bandLabel(row),row.pci,row.arfcn,text(row.rsrp),text(row.rsrq),text(row.sinr)].map(v=>E('td',{},String(v))))):[E('tr',{},E('td',{colspan:6},serving?'当前没有服务小区测量数据':'当前没有邻区测量数据'))]));
    }
    this._cellsSignature=signature;
   }
@@ -247,7 +260,7 @@ return view.extend({
     E('div',{'class':'lg-row lg-cell-apply'},this.button('应用小区锁定',()=>this.applyCell(),'lg-primary')),
     feedback('cell'),
     E('section',{'class':'lg-cell-measurement'},[E('h3',{},'当前小区'),this.cellTable(E('tbody',{id:'lg-cells'}))]),
-    E('section',{'class':'lg-cell-measurement'},[E('h3',{},'邻区测量'),this.cellTable(E('tbody',{id:'lg-neighbors'}))])]),
+    E('section',{'class':'lg-cell-measurement'},[E('h3',{},'邻区测量'),E('p',{id:'lg-neighbors-note',class:'lg-muted',hidden:true},'暂显示上次有效邻区测量，正在等待新数据。'),this.cellTable(E('tbody',{id:'lg-neighbors'}))])]),
    section('恢复自动',[
     E('div',{'class':'lg-row'},[this.button('频段恢复自动',()=>this.job('reset-bands')),this.button('全部重置为自动',()=>this.job('reset-all'),'lg-danger')]),
     feedback('auto'),

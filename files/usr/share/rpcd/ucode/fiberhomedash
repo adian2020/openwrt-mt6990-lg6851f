@@ -11,17 +11,19 @@
 
 'use strict';
 
-import { readfile, writefile, rename, unlink, popen, glob, access, statvfs, open } from 'fs';
+import { readfile, writefile, rename, unlink, popen, glob, access, stat, statvfs, open } from 'fs';
 import { connect } from 'ubus';
 import { cursor } from 'uci';
 import { init as loop_init, timer as loop_timer, run as loop_run, end as loop_end, done as loop_done } from 'uloop';
 import { status as wireless_status, peek as wireless_peek } from '/usr/share/ucode/lg6851f/wireless-shared.uc';
 import { parse_ca, ca_view, ca_refresh_due, nr_arfcn_mhz, ca_primary_bandwidth } from '/usr/share/ucode/lg6851f/cellular-ca.uc';
 
-const SELF_SOURCE = '/usr/share/rpcd/ucode/fiberhomedash';
-const SELF = '/usr/libexec/lg6851f-dashboard.ucb';
+const SELF = '/usr/share/rpcd/ucode/fiberhomedash';
 const ATCLI = '/usr/bin/modem5g-at';
 const STATE = '/tmp/lg6851f-modem-status.state';
+const CONTROL_ACTIVE = '/tmp/lg6851f-modem-control.active';
+const RADIO_GENERATION = '/tmp/lg6851f-modem-radio-generation';
+const NATIVE_MODE_CACHE = '/tmp/lg6851f-modem-ui-native.cache';
 const CACHE = '/tmp/fiberhomedash.cache.json';
 const CA_CACHE='/tmp/lg6851f-ca.json';
 const CA_ATTEMPT='/tmp/lg6851f-ca.attempt';
@@ -30,6 +32,7 @@ const CA_RETRY='/tmp/lg6851f-ca.retry';
 const CA_STATUS='/tmp/lg6851f-ca.status.json';
 const CACHE_NEW = '/tmp/fiberhomedash.cache.json.new';
 const SIGNAL_MAX_AGE = 45;
+const CELL_MAX_AGE = 120;
 const AT_GUARD = '/tmp/fiberhomedash.at-guard.lock';
 const FAST_CACHE = '/tmp/fiberhomedash.fast.json';
 const LOCK = '/tmp/fiberhomedash.collect.lock';
@@ -188,6 +191,7 @@ function config() {
 /* ------------------------------------------------------------------- AT I/O */
 
 function atrun(cmd) {
+	if(access(CONTROL_ACTIVE))die('Modem control transaction is active');
 	let out = '';
 	let remaining=batch_deadline ? batch_deadline-time() : 15;
 	if(remaining<=0)die('AT batch deadline exceeded');
@@ -279,15 +283,24 @@ function qnwcfg(text) {
  * 255 means "not available".
  */
 function sig_decode(v, kind, rat) {
-	let n = num(v);
-	if (n == null || n == 255) return null;
+	let n = match(v??'',/^[0-9]+$/) ? int(v) : null;
+	if (n == null || n < 0 || n > 127) return null;
 	if (kind == 'rsrp') return n - (rat == 11 ? 156 : 140);
 	if (kind == 'rsrq') return n / 2.0 - 43;
 	return n / 2.0 - 23;
 }
 
 function band_of(arfcn, rat) {
-	if (rat != 11) return 'LTE';
+	if (rat == 7) {
+		// 3GPP TS 36.101 downlink ranges for the modem's LTE bands.
+		for (let range in [[1,0,599],[3,1200,1949],[5,2400,2649],[7,2750,3449],
+		                   [8,3450,3799],[20,6150,6449],[28,9210,9659],[32,9920,10359],
+		                   [38,37750,38249],[40,38650,39649],[41,39650,41589],
+		                   [42,41590,43589],[43,43590,45589],[46,46790,54539]]) {
+			if (arfcn >= range[1] && arfcn <= range[2]) return range[0];
+		}
+		return null;
+	}
 	if (arfcn >= 499200 && arfcn <= 537999) return '41';
 	if (arfcn >= 620000 && arfcn <= 653333) return '78';
 	if (arfcn > 653333) return '77';
@@ -303,15 +316,16 @@ function parse_ecell(text) {
 	let raw = atfind(text, '+ECELL:');
 	if (!raw) return null;
 	let fields = csvsplit(raw);
-	if (length(fields) < 16) return null;
 	let count = intval(fields[0]);
-	if (count == null || count < 1) return null;
+	if (count == null || count < 1 || count > 64 || length(fields) != 1 + count * 15) return null;
 	fields = slice(fields, 1);
 	let cells = [];
 	for (let i = 0; i < count && length(fields) >= (i + 1) * 15; i++) {
 		let e = slice(fields, i * 15, i * 15 + 15);
 		let rat = intval(e[0]), arfcn = intval(e[14]), pci = intval(e[5]);
-		if (rat == null || arfcn == null || arfcn <= 0 || pci == null || pci < 0)
+		if ((rat != 7 && rat != 11) || arfcn == null || pci == null || pci < 0 ||
+		    (rat == 11 ? (arfcn <= 0 || arfcn > 3279165 || pci > 1007) :
+		                 (arfcn < 0 || arfcn > 262143 || pci > 503)))
 			continue;
 		let mcc = intval(e[3]), mnc = intval(e[4]);
 		push(cells, {
@@ -326,7 +340,27 @@ function parse_ecell(text) {
 			sinr: sig_decode(e[11], 'sinr', rat)
 		});
 	}
-	return length(cells) ? cells : null;
+	return cells[0]?.serving ? cells : null;
+}
+
+function recent_cell(ts, now) {
+ return ts!=null && now>=ts && now-ts<=CELL_MAX_AGE;
+}
+
+function remember_ecell(out, measured, now) {
+ out.ecell_attempt_ts=now;
+ if(!length(measured))return;
+ let rows=map(measured,row => ({...row,sample_ts:now})), current=rows[0], previous=out.ecell?.[0];
+ // A serving-only LTE response can occur between neighbor measurements.
+ // Keep the last valid neighbors only for the same serving cell and RAT.
+ if(length(rows)==1&&current.rat=='lte'&&previous?.rat=='lte'&&
+    current.arfcn==previous.arfcn&&current.pci==previous.pci&&current.plmn==previous.plmn){
+  for(let row in out.ecell){
+   let ts=row.sample_ts??out.ecell_ts;
+   if(!row.serving&&row.rat=='lte'&&recent_cell(ts,now))push(rows,{...row,sample_ts:ts});
+  }
+ }
+ out.ecell=rows;out.ecell_ts=now;
 }
 
 function regstat(name) {
@@ -336,13 +370,43 @@ function regstat(name) {
 	if (index(name, 'SEARCH') >= 0) return 2;
 	if (index(name, 'DENIED') >= 0) return 3;
 	if (index(name, 'NOT_REGISTERED') >= 0) return 0;
-	return 4;
+	return null;
 }
 
 /* ------------------------------------------------------------- AT collector */
 
 function loadcache() {
 	return loadjson(CACHE);
+}
+
+function radio_changed_at() {
+ return intval(split(readstr(RADIO_GENERATION)??'',':')[0]);
+}
+
+function lte_only_mode() {
+ let changed=radio_changed_at();
+ if(changed!=null && (stat(NATIVE_MODE_CACHE)?.mtime??0)<=changed)return false;
+ return !!match(readstr(NATIVE_MODE_CACHE)??'',/The current nwomde:[[:space:]]*QL_NW_MODE_LTE([[:space:]]|$)/);
+}
+
+function radio_epoch() {
+ return (readstr('/proc/sys/kernel/random/boot_id')??'')+':'+
+  (readstr(RADIO_GENERATION)??'')+':'+(lte_only_mode()?'lte':'');
+}
+
+// A late vendor RAT update is a query hint, not a new radio session.
+function radio_cache_scope(state, epoch) {
+ state=state??readkv(STATE);
+ return sprintf('%J',[epoch??radio_epoch(),state.ICCID??'',state.IMSI??'']);
+}
+
+function cell_context(state) {
+ // Actual RAT changes invalidate both slow cell/CA caches and prepared
+ // dashboard frames even when the network preference stays on auto.
+ let epoch=radio_epoch(), base=radio_cache_scope(state,epoch), fast=loadjson(FAST_CACHE);
+ if(fast?.radio_context!=base)fast=null;
+ let revision=fast?.revision??0;
+ return {scope:sprintf('%J',[base,revision]),epoch:epoch+':'+revision,fast};
 }
 
 /* Our own pid, read from /proc/self/stat (ucode has no getpid()). */
@@ -364,7 +428,7 @@ function collect_running(lockfile) {
 	let pid = intval(f[0]);
 	if (pid != null && pid > 1 && access(sprintf('/proc/%d', pid))) {
 		let cmd = readstr(sprintf('/proc/%d/cmdline', pid));
-		if (cmd != null && (index(cmd, SELF) >= 0 || index(cmd, SELF_SOURCE) >= 0) && index(cmd, 'collect') >= 0) {
+		if (cmd != null && index(cmd, SELF) >= 0 && index(cmd, 'collect') >= 0) {
             let started=intval(f[1]);
             if(started!=null && time()-started>COLLECT_MAX+3)
                 system(sprintf('kill -KILL %d 2>/dev/null',pid));
@@ -389,8 +453,10 @@ function collect_running(lockfile) {
  *        time on the shared AT channel.
  */
 function kick_collect(force, kind, cfg) {
+	if (access(CONTROL_ACTIVE)) return;
 	let fast = (kind == 'fast');
 	let cache = fast ? loadjson(FAST_CACHE) : loadcache();
+	if (cache?.radio_context != (fast ? radio_cache_scope() : cell_context().scope)) cache = null;
 	cfg = cfg ?? config();
 	let ts = cache ? intval(fast ? cache.ts : (cache.slow_ts ?? 0)) : null;
 	let ttl = fast ? cfg.at_interval : cfg.at_slow_interval;
@@ -410,18 +476,22 @@ function kick_collect(force, kind, cfg) {
 function parse_cesq(text) {
  let line = atfind(text, '+CESQ:');
  if (!line) return null;
- let f = csvsplit(line), sig = { rsrp: null, rsrq: null, sinr: null };
+ let f = csvsplit(line), lte = { rsrp: null, rsrq: null, sinr: null };
+ let nr = { rsrp: null, rsrq: null, sinr: null };
+ // The extended MT6990 reply still includes LTE in fields 5 and 6.
+ // An LTE-only connection can return 255 in all three NR fields.
+ if (length(f) >= 6) {
+  let q = intval(f[4]), p = intval(f[5]);
+  if (q != null && q >= 0 && q <= 34) lte.rsrq = q / 2.0 - 19.5;
+  if (p != null && p >= 0 && p <= 97) lte.rsrp = p - 140;
+ }
  if (length(f) >= 9) {
   let q = intval(f[6]), p = intval(f[7]), n = intval(f[8]);
-  if (q != null && q >= 0 && q <= 127) sig.rsrq = q / 2.0 - 43;
-  if (p != null && p >= 0 && p <= 127) sig.rsrp = p - 156;
-  if (n != null && n >= 0 && n <= 127) sig.sinr = n / 2.0 - 23;
- } else if (length(f) == 6) {
-  let q = intval(f[4]), p = intval(f[5]);
-  if (q != null && q >= 0 && q <= 34) sig.rsrq = q / 2.0 - 19.5;
-  if (p != null && p >= 0 && p <= 97) sig.rsrp = p - 140;
+  if (q != null && q >= 0 && q <= 127) nr.rsrq = q / 2.0 - 43;
+  if (p != null && p >= 0 && p <= 127) nr.rsrp = p - 156;
+  if (n != null && n >= 0 && n <= 127) nr.sinr = n / 2.0 - 23;
  }
- return sig;
+ return { lte, nr };
 }
 function internet_context(text, apn) {
  let contexts = [], matching = null;
@@ -451,34 +521,52 @@ function dynamic_qos(text, cid, kind) {
  }
  return null;
 }
+function is_registered(stat) {
+ return stat == 1 || stat == 5 || stat == 10;
+}
+
+function registration(rat) {
+ let prefix = rat == 'nr' ? 'C5GREG' : 'CEREG';
+ let line = atfind(atrun('AT+' + prefix + '?'), '+' + prefix + ':');
+ return { rat, stat: line ? intval(csvsplit(line)[1]) : null, ts: time(), responded: line != null };
+}
+
 function fast_radio() {
- let text = atrun('AT+CESQ'), signal_ts = time();
- let sig = parse_cesq(text);
- let nr = index(readkv(STATE).RAT ?? '', '5G') >= 0;
- let regtext = atrun(nr ? 'AT+C5GREG?' : 'AT+CEREG?');
- let line = atfind(regtext, nr ? '+C5GREG:' : '+CEREG:');
- let reg = line ? intval(csvsplit(line)[1]) : null, reg_ts = time();
- return { ts: time(), response_ts: sig != null || line != null ? reg_ts : null,
-          signal_ts: sig?.rsrp != null ? signal_ts : null, reg_ts: reg != null ? reg_ts : null,
-          ok: sig != null || line != null ? 1 : 0,
-          signal_ok: sig?.rsrp != null ? 1 : 0, reg: reg, sig: sig,
+ let state = readkv(STATE), scope = radio_cache_scope(state);
+ let metrics = parse_cesq(atrun('AT+CESQ')), signal_ts = time();
+ let lte_only=lte_only_mode();
+ let family = !lte_only && metrics?.nr?.rsrp != null ? 'nr' : metrics?.lte?.rsrp != null ? 'lte' : null;
+ let preferred = lte_only ? 'lte' : (family ?? (index(state.RAT ?? '', '5G') >= 0 ? 'nr' : 'lte'));
+ let reg = registration(preferred);
+ // C5GREG may be unregistered on NSA even with an active LTE anchor.
+ // Without a usable CESQ, the cached vendor RAT is only a query hint.
+ if (!lte_only && !is_registered(reg.stat) && (preferred == 'nr' || family == null) && !access(CONTROL_ACTIVE)) {
+  let other = registration(preferred == 'nr' ? 'lte' : 'nr');
+  if (is_registered(other.stat) || reg.stat == null) reg = other;
+ }
+ let sig = family ? metrics[family] : null, responded = metrics != null || reg.responded;
+ return { ts: time(), response_ts: responded ? time() : null, radio_context: scope,
+          signal_ts: sig != null ? signal_ts : null, reg_ts: reg.stat != null ? reg.ts : null,
+          ok: responded ? 1 : 0, signal_ok: sig != null ? 1 : 0, reg: reg.stat, reg_rat: reg.rat,
+          family: family ?? (is_registered(reg.stat) ? reg.rat : null), sig,
           retained: 0, tput: null };
 }
 
-// Display/cache identity only: no AT query or extra resident sampler.
-function radio_cache_scope(state) {
- state=state??readkv(STATE);
- return sprintf('%J',[readstr('/proc/sys/kernel/random/boot_id'),
-  state.ICCID??'',state.IMSI??'',state.RAT??state.RAT_RAW??'']);
-}
-
 function remember_radio(sample) {
+ if (access(CONTROL_ACTIVE) || sample.radio_context != radio_cache_scope()) return null;
  let previous = loadjson(FAST_CACHE), now = time();
- let registered = sample.reg == 1 || sample.reg == 5 || sample.reg == 10;
+ let registered = is_registered(sample.reg);
  let denied = sample.reg != null && !registered;
  let state = readkv(STATE), state_ts = intval(state.UPDATED);
- sample.radio_context=radio_cache_scope(state);
- if(previous?.radio_context!=sample.radio_context){previous=null;sample.tput=null;}
+ if(previous?.radio_context!=sample.radio_context)previous=null;
+ let observed=sample.signal_ok&&registered?sample.family:null;
+ sample.observed_family=observed??previous?.observed_family??null;
+ sample.revision=previous?.revision??0;
+ if(observed&&previous?.observed_family&&observed!=previous.observed_family)
+  sample.revision++;
+ if(sample.family&&previous?.family!=sample.family){
+  previous=null;sample.tput=null;
+ }
  let explicit_off = !registered && state_ts != null && now - state_ts >= 0 && now - state_ts <= 15 &&
                     index(state.RADIO ?? '', 'RADIO_STATE_OFF') >= 0;
  if (!sample.signal_ok && !denied && !explicit_off && previous?.signal_ok &&
@@ -489,7 +577,9 @@ function remember_radio(sample) {
  if (sample.reg == null && !explicit_off && previous?.reg != null &&
      now - (previous.reg_ts ?? previous.ts) >= 0 && now - (previous.reg_ts ?? previous.ts) <= SIGNAL_MAX_AGE) {
   sample.reg = previous.reg; sample.reg_ts = previous.reg_ts ?? previous.ts;
+  sample.reg_rat = previous.reg_rat;
  }
+ if (!sample.family && previous && !denied && !explicit_off) sample.family=previous.family;
  if (sample.response_ts == null && previous) sample.response_ts = previous.response_ts ?? previous.ts;
  // Publishing fresh CESQ/registration must not clear MCS while the serial
  // throughput request is still in flight. Zero is a valid measured MCS.
@@ -503,9 +593,10 @@ function remember_radio(sample) {
 /* Essential CESQ/registration is published before optional MCS or slow metadata.
  * The AT channel remains serialized; no extra resident worker or parallel port. */
 function collect_throughput(sample) {
- let nr=index(readkv(STATE).RAT??'', '5G')>=0;
+ if (!sample?.family || !is_registered(sample.reg) || access(CONTROL_ACTIVE)) return sample;
+ let nr=sample.family=='nr';
  let tp=qnwcfg(atrun(sprintf('AT+QNWCFG="%s_throughput_info"',nr?'nr5g':'lte')));
- if(sample.radio_context!=radio_cache_scope())return sample;
+ if(access(CONTROL_ACTIVE) || sample.radio_context!=radio_cache_scope())return null;
  if(tp){
   let dl=intval(tp[0]),ul=intval(tp[1]),old=sample.tput??{};
   sample.tput={dl_mcs:dl!=null&&dl>=0&&dl<=31?dl:old.dl_mcs??null,
@@ -520,7 +611,7 @@ function refresh_radio_due(sample) {
  let watch=max(num(readstr(WATCH))??0,num(readstr(RADIO_WATCH))??0),now=monotonic();
  if(now<watch || now-watch>15)return sample;
  let update=fast_radio();update.tput=sample.tput;
- return remember_radio(update);
+ return remember_radio(update) ?? sample;
 }
 
 /* A full round also updates the fast snapshot. Give it priority when both
@@ -529,6 +620,12 @@ function kick_radio(cfg) {
  if (collect_running(LOCK) || collect_running(LOCK_FAST)) return;
  cfg = cfg ?? config();
  let slow = loadcache(), stamp = intval(slow?.slow_ts);
+ let context=cell_context(), scope=context.scope, fast=context.fast;
+ if (slow?.radio_context != scope) { slow = null; stamp = null; }
+ else if (slow?.ecell?.[0]?.rat=='nr' && fast?.family=='lte' &&
+          (fast.signal_ts??fast.reg_ts??0)>=(slow.ecell_ts??0)) {
+  kick_collect(false,'full',cfg);return;
+ }
  let missing_cells = !length(slow?.ecell ?? []);
  let retry = intval(slow?.ecell_attempt_ts) ?? 0;
  if (missing_cells) {
@@ -542,7 +639,7 @@ function kick_radio(cfg) {
 
 function kick_slow_metadata() {
  if(collect_running(LOCK)||collect_running(LOCK_FAST))return;
- let cache=loadcache();if(cache?.radio_context!=radio_cache_scope())cache=null;
+ let cache=loadcache();if(cache?.radio_context!=cell_context().scope)cache=null;
  let now=time(),cfg=config(),missing=!length(cache?.ecell??[]);
  if(missing){if(now-(cache?.ecell_attempt_ts??0)>=10)kick_collect(true,'full');}
  else if(now-(cache.slow_ts??0)>=cfg.at_slow_interval)kick_collect(false,'full');
@@ -562,8 +659,8 @@ function reserve_ca() {
  ca_state('reading',null);return true;
 }
 function read_ca_in_batch(radio) {
- let scope=radio_cache_scope();
- if(radio?.radio_context!=scope)return;
+ if(radio?.radio_context!=radio_cache_scope())return;
+ let scope=cell_context().scope;
  if(radio?.reg!=1&&radio?.reg!=5&&radio?.reg!=10){
   ca_state('offline',null);writefile(CA_ATTEMPT,''+time());unlink(CA_PENDING);return;
  }
@@ -581,7 +678,7 @@ function read_ca_in_batch(radio) {
  if(snapshot){
   let m=match(raw??'',/LG6851F_CA_CAPTURED_TS=([0-9]+)/),stamp=m?intval(m[1]):null;
   if(stamp!=null&&stamp<=time()&&time()-stamp<=30){
-   if(scope!=radio_cache_scope())return;
+   if(scope!=cell_context().scope)return;
    snapshot.ts=stamp;snapshot.radio_context=scope;storejson(CA_CACHE,CA_CACHE+'.new',snapshot);ca_state('ok',0);return;
   }
  }
@@ -591,11 +688,13 @@ function read_ca_in_batch(radio) {
 function collect_inner(fast,ca_reserved) {
 	writefile(fast ? LOCK_FAST : LOCK, sprintf('%d %d', own_pid() ?? 0, time()));
 	let cached_radio=loadjson(FAST_CACHE);
+    if (cached_radio?.radio_context != radio_cache_scope()) cached_radio=null;
     let sampled=cached_radio?.signal_ts??cached_radio?.ts;
     let due=sampled==null || time()<sampled || time()-sampled>=config().at_interval;
     let read_radio=due || (fast && !access(CA_RETRY));
     let fresh_radio=read_radio?remember_radio(fast_radio()):cached_radio;
     if(read_radio)fresh_radio=collect_throughput(fresh_radio);
+    if(!fresh_radio || access(CONTROL_ACTIVE))return;
     if(ca_reserved){try{read_ca_in_batch(fresh_radio);}catch(e){ca_state('error','collector_error');writefile(CA_ATTEMPT,''+time());unlink(CA_PENDING);unlink(CA_RETRY);}}
 	if (fast) return;
 	const state = readkv(STATE);
@@ -603,15 +702,14 @@ function collect_inner(fast,ca_reserved) {
 
 	/* Start from the previous snapshot: the fast run must not wipe the slow
 	 * tier (cells, carriers, bandwidth, AMBR, QCI, identity). */
-	let scope=radio_cache_scope(state);
+	let scope=cell_context(state).scope;
 	let out = old?.radio_context==scope ? old : {};
 	out.radio_context=scope;
 	out.ts = time();
  // Bootstrap cell data first; slow identity and bearer reads must not hide it.
  let measured = parse_ecell(atrun('AT+ECELL'));
- out.ecell_attempt_ts = time();
- if (length(measured)) { out.ecell = measured; out.ecell_ts = time(); }
- if(scope!=radio_cache_scope())return;
+ remember_ecell(out,measured,time());
+ if(scope!=cell_context().scope)return;
  storejson(CACHE, CACHE_NEW, out);
  // A cold/temporarily busy modem gets a short bounded retry, not a full
  // expensive identity sweep followed by a 60-second empty-list wait.
@@ -631,7 +729,8 @@ function collect_inner(fast,ca_reserved) {
 	let phy = out.phy ?? {};
 
 	/* The serving RAT decides which family of getters carries the values. */
-	let lte_serving = index(state.RAT ?? '', '4G') >= 0 || index(state.RAT_RAW ?? '', '4G') >= 0;
+	let lte_serving = fresh_radio.family=='lte' || (!fresh_radio.family &&
+		(index(state.RAT ?? '', '4G') >= 0 || index(state.RAT_RAW ?? '', '4G') >= 0));
 	let key = lte_serving ? 'lte' : 'nr5g';
 
 	if (fresh_radio.tput) {
@@ -732,10 +831,11 @@ function collect_inner(fast,ca_reserved) {
 	}
 	else out.phy = phy;
 
-	if(scope==radio_cache_scope())storejson(CACHE, CACHE_NEW, out);
+	if(scope==cell_context().scope)storejson(CACHE, CACHE_NEW, out);
 }
 
 function collect(fast) {
+ if(access(CONTROL_ACTIVE))return;
  batch_deadline=time()+COLLECT_MAX;
  let guard = open(AT_GUARD, 'a');
  if (!guard || !guard.lock('xn')) return;
@@ -1123,17 +1223,24 @@ function net_block(counters, wan_up, wlan_if, mobile_if, sample_ts) {
           brlan: mk('br-lan', null), wlan0: mk(wlan_if ?? 'ra0', null), usb0: mk('usb0', null) };
 }
 
-function modem_health(state,fast) {
+function modem_health(state,fast,serving,serving_ts) {
  state=state??readkv(STATE);fast=fast??loadjson(FAST_CACHE);let now=time();
+ if(access(CONTROL_ACTIVE))return {alive:0,registered:0,signal_valid:0,reason:'radio_switching'};
  if(fast?.radio_context!=radio_cache_scope(state))fast=null;
+ let changed=radio_changed_at();
  let vreg_ts=intval(state.REGISTRATION_TS),vsignal_ts=intval(state.SIGNAL_TS),radio_ts=intval(state.RADIO_TS);
+ if(changed!=null){
+  if(vreg_ts<=changed)vreg_ts=null;
+  if(vsignal_ts<=changed)vsignal_ts=null;
+  if(radio_ts<=changed)radio_ts=null;
+ }
  let vreg_age=vreg_ts!=null?now-vreg_ts:null,updated=intval(state.UPDATED),state_age=updated!=null?now-updated:null;
  let vreg=vreg_age!=null&&vreg_age>=0&&vreg_age<=60&&state_age!=null&&state_age>=0&&state_age<=90?regstat(state.REGISTRATION):null;
  let freg_ts=fast?.reg_ts??fast?.ts,freg_age=freg_ts!=null?now-freg_ts:null;
  let freg=freg_age!=null&&freg_age>=0&&freg_age<=SIGNAL_MAX_AGE?fast.reg:null;
  let reg=freg,reg_ts=freg!=null?freg_ts:null;
  if(vreg!=null&&(reg_ts==null||vreg_ts>reg_ts)){reg=vreg;reg_ts=vreg_ts;}
- let registered=reg==1||reg==5||reg==10;
+ let registered=is_registered(reg);
  let off=radio_ts!=null&&now>=radio_ts&&now-radio_ts<=90&&index(state.RADIO??'','RADIO_STATE_OFF')>=0&&(reg_ts==null||radio_ts>=reg_ts);
  let source=fast,limit=SIGNAL_MAX_AGE,kind='at-cache';
  let fsig_ts=fast?.signal_ts??fast?.ts,fsig_age=fsig_ts!=null?now-fsig_ts:null;
@@ -1141,6 +1248,7 @@ function modem_health(state,fast) {
  // Existing vendor status collection is the offline-page source. Its measured
  // timestamp is never replaced by the status file's periodically updated time.
  if(vsig_age!=null&&vsig_age>=0&&vsig_age<=120&&vr!=null&&vr>=-160&&vr<=-20&&vreg!=null&&
+    (!fast?.family||!state.SIGNAL_FAMILY||fast.family==state.SIGNAL_FAMILY)&&
     (!fast?.signal_ok||fsig_age==null||fsig_age<0||fsig_age>SIGNAL_MAX_AGE||vsignal_ts>fsig_ts)){
   source={ts:updated,signal_ts:vsignal_ts,signal_ok:1,sig:{rsrp:vr,rsrq:num(state.RSRQ),sinr:num(state.SINR)},tput:fast?.tput??null};
   limit=120;kind='vendor-status';
@@ -1148,10 +1256,26 @@ function modem_health(state,fast) {
  let signal_ts=source?.signal_ts??source?.ts,age=signal_ts!=null?now-signal_ts:null;
  let response_ts=fast?.response_ts??(fast?.ok?fast.ts:null),response_age=response_ts!=null?now-response_ts:null;
  let alive=!off&&((response_age!=null&&response_age>=0&&response_age<=SIGNAL_MAX_AGE)||vreg!=null);
+ let cell_age=serving_ts!=null?now-serving_ts:null;
+ let family=fast?.family??(kind=='vendor-status'?state.SIGNAL_FAMILY||null:null);
+ if(!fast?.signal_ok&&kind!='vendor-status'&&serving?.serving&&
+    cell_age!=null&&cell_age>=0&&cell_age<=SIGNAL_MAX_AGE)family=serving.rat;
+ if(alive&&registered&&serving?.rat=='lte'&&serving.serving&&family!='nr'&&
+    cell_age!=null&&cell_age>=0&&cell_age<=SIGNAL_MAX_AGE){
+  if(!source?.signal_ok||age==null||age<0||age>limit){
+   if(serving.rsrp!=null&&serving.rsrp>=-160&&serving.rsrp<=-20){
+    source={signal_ts:serving_ts,signal_ok:1,sig:{rsrp:serving.rsrp,rsrq:serving.rsrq,sinr:serving.sinr},tput:fast?.tput??null};
+    age=cell_age;limit=SIGNAL_MAX_AGE;kind='serving-cell';family='lte';
+   }
+  }else if(family=='lte'){
+   source={...source,sig:{...source.sig,rsrq:source.sig?.rsrq??serving.rsrq,sinr:source.sig?.sinr??serving.sinr}};
+  }
+ }
  let valid=alive&&registered&&source?.signal_ok&&age!=null&&age>=0&&age<=limit;
  return {alive:alive?1:0,registered:registered?1:0,signal_valid:valid?1:0,age:age,response_age:response_age,
   retained:source?.retained?1:0,stale:valid&&age>35?1:0,delayed:valid&&age>35?1:0,source:kind,reg:reg,fast:source,
-  reason:off?'radio_off':!alive?'no_response':reg==null?'registration_unavailable':!registered?'not_registered':age==null||age>limit?'stale_signal':!valid?'signal_unavailable':null};
+  family:family,reg_rat:reg==freg?fast?.reg_rat:null,
+  reason:off?'radio_off':!alive?'no_response':reg==null||reg==4?'registration_unavailable':!registered?'not_registered':age==null||age>limit?'stale_signal':!valid?'signal_unavailable':null};
 }
 
 // Separate RAM cache: an AT slow-tier writer must never overwrite the CA snapshot.
@@ -1162,13 +1286,13 @@ function kick_ca() {
 
 // Active CA membership and primary serving identity are different concepts.
 // Measurements are joined by RAT + ARFCN + PCI, never by band alone.
-function current_cells(ca, measured, nr, lte, health) {
+function current_cells(ca, measured, nr, lte, health, lte_only) {
  let result=[],seen={};
- let carriers=ca?.valid?ca.carriers:[];
+ let carriers=ca?.valid ? filter(ca.carriers, row => !lte_only || row.rat=='lte') : [];
  if(!length(carriers)) {
-  for(let row in measured??[])if(row.serving)push(carriers,row);
+  for(let row in measured??[])if(row.serving&&(!lte_only||row.rat=='lte'))push(carriers,row);
   if(!length(carriers)) {
-   if(nr?.serving)push(carriers,{...nr,rat:'nr'});
+   if(nr?.serving&&!lte_only)push(carriers,{...nr,rat:'nr'});
    if(lte?.serving)push(carriers,{...lte,rat:'lte',arfcn:lte.earfcn});
   }
  }
@@ -1179,12 +1303,18 @@ function current_cells(ca, measured, nr, lte, health) {
   let sample=null;
   for(let row in measured??[])if(row.rat==carrier.rat&&row.arfcn==carrier.arfcn&&row.pci==carrier.pci){sample=row;break;}
   let primary=carrier.role=='pcc'||!!carrier.serving;
-  if(!sample&&primary) {
+  let fallback=null;
+  if(primary&&health.signal_valid){
    let anchor=carrier.rat=='nr'?nr:lte;
-   if(anchor?.serving&&anchor.pci==carrier.pci&&(anchor.arfcn??anchor.earfcn)==carrier.arfcn)sample=anchor;
+   if(anchor?.serving&&anchor.pci==carrier.pci&&(anchor.arfcn??anchor.earfcn)==carrier.arfcn)
+    fallback=anchor;
+   else if(!sample && ca?.valid && ca.age!=null && ca.age>=0 && ca.age<=SIGNAL_MAX_AGE &&
+           health.family==carrier.rat)
+    fallback=health.fast?.sig??null;
   }
   push(result,{...carrier,active:true,serving:primary,
-   rsrp:health.signal_valid?sample?.rsrp:null,rsrq:health.signal_valid?sample?.rsrq:null,sinr:health.signal_valid?sample?.sinr:null});
+   rsrp:sample?.rsrp??fallback?.rsrp??null,rsrq:sample?.rsrq??fallback?.rsrq??null,
+   sinr:sample?.sinr??fallback?.sinr??null});
  }
  return result;
 }
@@ -1192,50 +1322,57 @@ function current_cells(ca, measured, nr, lte, health) {
 // Last measured AT data may prefill a new browser, never any control/status
 // RPC. Pure transform; timestamps and boot/SIM/RAT scope remain authoritative.
 function prefill_health(health, cached, scope, now) {
- if(index(['radio_off','not_registered'],health?.reason)>=0)return null;
+ if(index(['radio_off','not_registered','radio_switching'],health?.reason)>=0)return null;
  if(cached?.radio_context!=scope||!cached?.signal_ok||cached?.sig?.rsrp==null)return null;
  if(index([1,5,10],cached.reg)<0)return null;
  let stamp=cached.signal_ts??cached.ts,age=stamp!=null?now-stamp:null;
- if(age==null||age<0)return null;
- return {...health,alive:1,registered:1,signal_valid:1,age:age,retained:1,delayed:1,stale:1,
+ if(age==null||age<0||age>SIGNAL_MAX_AGE)return null;
+ return {...health,alive:1,registered:1,signal_valid:1,age:age,retained:1,delayed:1,stale:1,family:cached.family,
          source:'retained-at-display',fast:cached,reason:null};
 }
 
 function build_cell(display_only) {
 	const state = readkv(STATE);
-	let cache = loadcache(),scope=radio_cache_scope(state);
+	let context=cell_context(state), cache=loadcache(), scope=context.scope;
 	if(cache?.radio_context!=scope)cache=null;
-	let health = modem_health(state);
-    if(display_only){health=prefill_health(health,loadjson(FAST_CACHE),scope,time());if(!health)return null;}
+	let cell_now=time(), cells = type(cache?.ecell) == 'array' && recent_cell(cache.ecell_ts,cell_now) ?
+		filter(cache.ecell,row => recent_cell(row.sample_ts??cache.ecell_ts,cell_now)) : [];
+	let serving = cells ? cells[0] : null;
+	let health = modem_health(state,context.fast??{},serving,intval(cache?.ecell_ts));
+    if(display_only){health=prefill_health(health,context.fast,radio_cache_scope(state),time());if(!health)return null;}
+	let lte_only=lte_only_mode()||health.family=='lte';
+	if(lte_only&&serving?.rat=='nr'){
+		cache=null;cells=null;serving=null;
+	}
 	let phy = cache?.phy ?? {};
 	phy.tput = health.fast?.tput ?? null;
-	let lte_serving = index(state.RAT ?? '', '4G') >= 0 || index(state.RAT_RAW ?? '', '4G') >= 0;
-	const cells = type(cache?.ecell) == 'array' && length(cache.ecell) ? cache.ecell : null;
-	const serving = cells ? cells[0] : null;
-	let ca_cache=loadjson(CA_CACHE),ca_same=ca_cache?.radio_context==scope;
+	let lte_serving = lte_only || (!health.family &&
+		(index(state.RAT ?? '', '4G') >= 0 || index(state.RAT_RAW ?? '', '4G') >= 0));
+	let ca_cache=loadjson(CA_CACHE),ca_same=ca_cache?.radio_context==scope&&
+		!(lte_only&&length(filter(ca_cache?.carriers??[], row => row.rat=='nr')));
 	let ca=ca_view(ca_same?ca_cache:null,time(),health.registered,!health.alive,
                  serving,intval(cache?.ecell_ts),ca_same);
  ca.read=loadjson(CA_STATUS);
 
 	let cfun=health.reason=='radio_off'?0:(health.alive&&health.registered?1:null);
- let radio_age=time()-(intval(state.RADIO_TS)??0);
- let radio=cfun==null&&radio_age>=0&&radio_age<=90?(state.RADIO??''):'';
+ let changed=radio_changed_at(),now=time(),radio_age=now-(intval(state.RADIO_TS)??0);
+ let radio=cfun==null&&health.reason!='radio_switching'&&radio_age>=0&&radio_age<=90&&
+  (intval(state.RADIO_TS)??0)>(changed??-1)?(state.RADIO??''):'';
 	if (index(radio, 'RADIO_STATE_ON') >= 0) cfun = 1;
 	else if (index(radio, 'RADIO_STATE_OFF') >= 0) cfun = 0;
 	if (cfun == null && time()-(cache?.slow_ts??0)>=0 && time()-(cache?.slow_ts??0)<=90) cfun = cache?.cfun ?? null;
 
-	let stat = regstat(state.REGISTRATION);
-	if (stat == null && cache?.cereg) stat = intval(csvsplit(cache.cereg)[1] ?? '');
-	if (stat == null) stat = state.REGISTERED == 'YES' ? 1 : (state.REGISTERED == 'NO' ? 0 : 4);
-
 	let act = null;
-	if (state.RAT) {
+	if (lte_only) act = 7;
+	else if (health.family) act = 11;
+	else if (state.RAT && (changed==null||
+	  (intval(state.RAT_TS)>changed&&now>=intval(state.RAT_TS)&&now-intval(state.RAT_TS)<=120))) {
 		if (index(state.RAT, '5G') >= 0) act = 11;
 		else if (index(state.RAT, '4G') >= 0) act = 7;
 	}
-	if (cache?.cops) {
+	if (cache?.cops && !lte_only) {
 		let a = intval(csvsplit(cache.cops)[3] ?? '');
-		if (a != null) act = a;
+		if (a != null && (!health.family || index([11,13,18,19],a)>=0)) act = a;
 	}
 
 	let plmn = state.OPERATOR ?? null;
@@ -1243,12 +1380,12 @@ function build_cell(display_only) {
 	if (!plmn && serving) plmn = serving.plmn;
 
 	let reg5g = null;
-	if (cache?.c5greg) {
+	if (act!=7 && cache?.c5greg) {
 		let f = csvsplit(cache.c5greg);
 		reg5g = { stat: intval(f[1]), tac: f[2] ?? null, cid: f[3] ?? null, act: intval(f[4]) };
 	}
-	else if (act == 11 || index(state.RAT ?? '', '5G') >= 0) {
-		reg5g = { stat: stat, tac: null, cid: null, act: 11 };
+	else if (act == 11 && health.registered && health.reg_rat!='lte') {
+		reg5g = { stat: health.reg, tac: null, cid: null, act: 11 };
 	}
 
 	let rsrp = health.signal_valid ? health.fast.sig?.rsrp : null;
@@ -1257,17 +1394,18 @@ function build_cell(display_only) {
 	let sinr = health.signal_valid ? health.fast.sig?.sinr : null;
 
 	let nr = null, lte = null, neigh = [];
-	if (cells && health.registered && health.alive) {
+	if (length(cells) && index(['radio_off','not_registered','radio_switching'],health.reason)<0) {
 		for (let c in cells) {
 			push(neigh, {
 				rat: c.rat, band: c.band, arfcn: c.arfcn, pci: c.pci,
 				serving: c.serving ? 1 : 0,
-				rsrp: c.rsrp, rsrq: c.rsrq, sinr: c.sinr
+				rsrp: c.rsrp, rsrq: c.rsrq, sinr: c.sinr,
+				retained: (c.sample_ts??cache.ecell_ts)<(cache.ecell_attempt_ts??cache.ecell_ts)
 			});
 		}
 		let anr = null, alte = null;
 		for (let c in cells) {
-			if (c.rat == 'nr' && !anr) anr = c;
+			if (c.rat == 'nr' && !anr && !lte_only) anr = c;
 			if (c.rat == 'lte' && !alte) alte = c;
 		}
 		if (anr) nr = {
@@ -1282,7 +1420,9 @@ function build_cell(display_only) {
 		};
 		if (alte) lte = {
 			band: alte.band, earfcn: alte.arfcn, pci: alte.pci, serving: !!alte.serving,
-			rsrp: alte.rsrp, rsrq: alte.rsrq, sinr: alte.sinr,
+			rsrp: health.signal_valid && lte_serving ? rsrp : alte.rsrp,
+			rsrq: health.signal_valid && lte_serving ? rsrq : alte.rsrq,
+			sinr: health.signal_valid && lte_serving ? sinr : alte.sinr,
 			bw: null, enb: null, cid: null, tac: null, ca: null,
 			dl_mcs: lte_serving ? (phy?.tput?.dl_mcs ?? null) : null,
 			ul_mcs: lte_serving ? (phy?.tput?.ul_mcs ?? null) : null,
@@ -1307,14 +1447,15 @@ function build_cell(display_only) {
 		 * panels only when the band/neighbour data really changed */
 		ts: intval(cache?.slow_ts) ?? intval(cache?.ts) ?? time(),
         metadata_ts: intval(cache?.ecell_ts) ?? intval(cache?.slow_ts),
+		radio_epoch: context.epoch,
         display_only: display_only?true:false,
-		health: { alive: health.alive, signal_valid: health.signal_valid, age: health.age, response_age: health.response_age, retained: health.retained, stale: health.stale, delayed:health.delayed, source:health.source, reason: health.reason },
+		health: { alive: health.alive, registered: health.registered, signal_valid: health.signal_valid, age: health.age, response_age: health.response_age, retained: health.retained, stale: health.stale, delayed:health.delayed, source:health.source, reason: health.reason },
 		error: health.signal_valid ? null : health.reason,
 		cfun: cfun,
 		reg: { stat: health.reg ?? 4, tac: null, cid: null, act: act },
 		reg5g: reg5g,
 		operator: { name: null, plmn: plmn, act: act },
-		sig_src: 'cesq',
+		sig_src: health.source=='serving-cell'?'ecell':'cesq',
 		sig: { rsrp: rsrp, rsrq: rsrq, sinr: sinr },
 		lte: lte,
 		nr: nr,
@@ -1322,7 +1463,7 @@ function build_cell(display_only) {
 		carriers: ca.carriers,
 		ca: ca,
 		neigh: neigh,
-        current_cells: current_cells(ca,neigh,nr,lte,health),
+        current_cells: current_cells(ca,neigh,nr,lte,health,lte_only),
 		ident: {
 			ts: intval(cache?.ident_ts) ?? time(),
 			mfg: 'Quectel',
@@ -1488,6 +1629,11 @@ const methods = {
   // Interface flags/generation still invalidate stopped/deleted associations.
   frame.wireless=wireless_peek();
   let delivery=max(0,monotonic()-(frame.sample_mono??monotonic()));
+  if(frame.cell?.radio_epoch!=cell_context().epoch||delivery>SIGNAL_MAX_AGE){
+   frame.cell=build_cell();
+   frame.prefill_cell=frame.cell.health?.signal_valid?null:build_cell(true);
+   delivery=0;
+  }
   if(delivery>3){
    frame.refreshing=1;
    for(let name in ['cell','prefill_cell'])if(frame[name]?.health){
