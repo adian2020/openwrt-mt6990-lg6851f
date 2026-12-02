@@ -82,7 +82,7 @@ mkdir -p "$FINAL_A_DIR" "$FINAL_DIR" "$WORK/in" "$WORK/in-a" "$WORK/log"
 
 # Never let a failed signing attempt leave an older boot image looking like
 # the result of the current build.
-rm -f "$FINAL_BOOT" "$MANIFEST" "$SHA_FILE"
+rm -f "$FINAL_BOOT" "$FINAL_ROOTFS" "$MANIFEST" "$SHA_FILE"
 rm -f "$FINAL_BOOT_A" "$FINAL_A_DIR/rootfs_a.img" \
 	"$FINAL_A_DIR/SHA256SUMS.txt" "$FINAL_A_DIR/lg6851f-signed-boot-rootfs.manifest.json"
 
@@ -97,6 +97,28 @@ echo "WORK=$WORK"
 
 echo
 echo "===== 1/5 export rootfs_b.img, padded to 128MiB ====="
+python3 - "$ROOTFS_IMAGE" "$ROOTFS_PART_SIZE" <<'PY'
+from pathlib import Path
+import struct
+import sys
+
+image = Path(sys.argv[1])
+limit = int(sys.argv[2])
+size = image.stat().st_size
+if size > limit:
+    raise SystemExit(f"ERROR: SquashFS image is {size} bytes, above the {limit}-byte rootfs partition")
+
+with image.open("rb") as source:
+    superblock = source.read(96)
+if len(superblock) != 96 or superblock[:4] != b"hsqs":
+    raise SystemExit("ERROR: invalid SquashFS superblock")
+
+# SquashFS stores bytes_used at byte 40, excluding any trailing padding.
+used, = struct.unpack_from("<Q", superblock, 40)
+if not len(superblock) <= used <= size:
+    raise SystemExit(f"ERROR: SquashFS declares {used} bytes in a {size}-byte image")
+print(f"SquashFS size check passed: {used} bytes used, {size} bytes on disk, {limit}-byte partition")
+PY
 cp -f "$ROOTFS_IMAGE" "$FINAL_ROOTFS"
 truncate -s "$ROOTFS_PART_SIZE" "$FINAL_ROOTFS"
 

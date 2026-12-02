@@ -23,8 +23,6 @@ jobs:
       JOBS: '4'
       LG6851F_PRO_WARP_IMAGE: '1'
       LG6851F_CCACHE: '1'
-      DOCKER_IMAGE_PACKAGES: luci-app-dockerman luci-i18n-dockerman-zh-cn docker dockerd docker-compose containerd runc ttyd
-      DISABLED_SERVICES: dockerd ttyd
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_COMPILERCHECK: content
@@ -116,7 +114,7 @@ jobs:
           sed -i -E 's/^(CONFIG_PACKAGE_wpad-basic-mbedtls)=[ym]$/# \1 is not set/' .config
           for package in ethtool kmod-mt6990-hwnat kmod-sched kmod-tcp-bbr libnl-core libnl-genl libopenssl wpad-mbedtls \
                          luci-app-homeproxy luci-i18n-homeproxy-zh-cn sing-box \
-                         kmod-lg6851f-cpufreq htop iperf3 libiperf3 uhttpd-mod-ucode $DOCKER_IMAGE_PACKAGES; do
+                         kmod-lg6851f-cpufreq htop iperf3 libiperf3 uhttpd-mod-ucode; do
             sed -i -e "/^CONFIG_PACKAGE_${package}=/d" -e "/^# CONFIG_PACKAGE_${package} is not set$/d" .config
             printf 'CONFIG_PACKAGE_%s=y\n' "$package" >> .config
           done
@@ -132,6 +130,10 @@ jobs:
             echo 'The vendor image must have exclusive ownership of the Wi-Fi hardware'
             exit 1
           fi
+          if grep -E '^CONFIG_PACKAGE_(docker|dockerd|docker-compose|containerd|runc|luci-app-dockerman|luci-i18n-dockerman-[^=]+)=[ym]$' .config; then
+            echo 'Docker packages must be excluded from this build'
+            exit 1
+          fi
           printf '%s\n' "$GITHUB_SHA" > files/etc/mt6990-firmware-id
           for package in kmod-cfg80211 kmod-mac80211 kmod-mt6990-hwnat libnl-core libnl-genl libopenssl libubox libubus libjson-c liblua wpad-mbedtls; do
             grep -qx "CONFIG_PACKAGE_${package}=y" .config
@@ -140,7 +142,7 @@ jobs:
             grep -qx "CONFIG_PACKAGE_${package}=y" .config
           done
           for package in luci-app-homeproxy luci-i18n-homeproxy-zh-cn sing-box \
-                         kmod-lg6851f-cpufreq htop iperf3 libiperf3 uhttpd-mod-ucode $DOCKER_IMAGE_PACKAGES; do
+                         kmod-lg6851f-cpufreq htop iperf3 libiperf3 uhttpd-mod-ucode; do
             grep -qx "CONFIG_PACKAGE_${package}=y" .config
           done
           scan_patch=package/network/utils/iwinfo/patches/900-lg6851f-vendor618-scan.patch
@@ -311,25 +313,6 @@ jobs:
           unsquashfs -cat "$rootfs" usr/share/luci/menu.d/luci-app-homeproxy.json |
             cmp - package/vendor/luci-app-homeproxy/root/usr/share/luci/menu.d/luci-app-homeproxy.json
           unsquashfs -cat "$rootfs" etc/config/homeproxy | grep -Ex "[[:space:]]*option main_node 'nil'" >/dev/null
-          for path in usr/bin/docker usr/bin/dockerd usr/bin/containerd usr/sbin/runc usr/bin/ttyd \
-                      usr/lib/docker/cli-plugins/docker-compose etc/init.d/dockerd etc/init.d/ttyd; do
-            if ! test -x "${roots[0]}/$path"; then
-              echo "Missing or non-executable Docker component in the staging rootfs: /$path" >&2
-              exit 1
-            fi
-            if ! unsquashfs -ll "$rootfs" "$path" | grep -F "/$path"; then
-              echo "Missing Docker component in the SquashFS image: /$path" >&2
-              exit 1
-            fi
-          done
-          for path in usr/share/luci/menu.d/luci-app-dockerman.json usr/share/rpcd/acl.d/luci-app-dockerman.json; do
-            unsquashfs -cat "$rootfs" "$path" | cmp - "feeds/luci/applications/luci-app-dockerman/root/$path"
-          done
-          unsquashfs -cat "$rootfs" etc/config/dockerd >/dev/null
-          if unsquashfs -ll "$rootfs" etc/rc.d | grep -E '/S[0-9]+(dockerd|ttyd) ->'; then
-            echo 'Preinstalled Docker and ttyd must not start automatically'
-            exit 1
-          fi
           for runtime in etc/config/wireless etc/init.d/lg6851f-vendor618-prepare \
                          etc/hotplug.d/ieee80211/10-wifi-detect \
                          etc/init.d/lg6851f-pro-network-diag usr/sbin/lg6851f-pro-network-diag \
