@@ -2,7 +2,7 @@
   {
     "package": "luci-app-uugamebooster",
     "repo": "xiaodoudou/luci-app-uugamebooster",
-    "base": "93cf1863da856c9c7cc81c84474694fa31bac0bd",
+    "base": "3e508b3ddb6a9e5a320d092463b72f5d58359228",
     "path": "luci-app-uugamebooster",
     "components": [
       "root",

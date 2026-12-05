@@ -11,8 +11,8 @@ LUCI_DEPENDS:=@aarch64 +kmod-tun +luci-compat +libstdcpp +kmod-ipt-nat +ca-bundl
 PKG_LICENSE:=Apache-2.0
 
 PKG_NAME:=luci-app-uugamebooster
-PKG_VERSION:=2.5
-PKG_RELEASE:=2
+PKG_VERSION:=2.6
+PKG_RELEASE:=1
 PKG_MAINTAINER:=Fork of lmq8267/luci-app-uugamebooster
 
 include $(TOPDIR)/feeds/luci/luci.mk

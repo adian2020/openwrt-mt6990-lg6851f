@@ -2,7 +2,7 @@
 
 UU source: https://github.com/xiaodoudou/luci-app-uugamebooster
 User-provided mirror: https://tvwatch.su/xiaodoudou/luci-app-uugamebooster
-Vendored revision: `2be324a780053ac2567d0ed96dedc68b6b90ffbf` (2.3.1).
+Vendored revision: `3e508b3ddb6a9e5a320d092463b72f5d58359228` (2.6).
 Read the upstream README and docs/builds.md, docs/device-list.md,
 docs/firewall.md, and docs/testing.md before updating this package.
 
@@ -14,7 +14,7 @@ then scripts/mt6990-build-and-record.sh (make -j4 V=s and image verification).
 
 - File Manager comes from the existing LuCI feed, with its Chinese translation.
 - UU's scripts, Lua views and Chinese translation are vendored under
-  package/vendor/luci-app-uugamebooster.
+  package/lg6851f/luci-app-uugamebooster.
 - This integration targets aarch64 only. LuCI builds src/uu-view-preload.c with
   OpenWrt's target compiler and installs uu-view-preload-aarch64.so, covering
   both the native generic client and the native h3c-nx30pro vendor client.
