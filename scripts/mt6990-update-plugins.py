@@ -181,18 +181,27 @@ def main():
                     latest = api(f'repos/{row["repo"]}/commits/{release["tag_name"]}')['sha']
                 records.append(prepare_package(row, latest, folder))
                 REGISTRY.write_text(json.dumps(rows, indent=2) + "\n")
-    # The Pro port keeps these vendor package recipes at the imported revision.
-    pinned = ['luci-app-openclash', 'mihomo-openclash-core']
+    pinned = {
+        'luci-app-openclash': 'vernesong/OpenClash',
+        'mihomo-openclash-core': 'vernesong/mihomo',
+    }
     if args.report_only:
-        pinned += ['nikki', 'luci-app-nikki', 'luci-i18n-nikki-zh-cn', 'mihomo-meta']
-    for package in pinned:
+        pinned.update(dict.fromkeys(['nikki', 'luci-app-nikki', 'luci-i18n-nikki-zh-cn', 'mihomo-meta'],
+                                    'adian2020/LG6851F-Pro'))
+    for package, repo in pinned.items():
         recipe = (ROOT/'package/vendor'/package/'Makefile').read_text()
         version = re.search(r'^PKG_VERSION:=(.+)$', recipe, re.M)
         if not version:
             raise RuntimeError(f'{package}: missing pinned version')
-        records.append({'package': package, 'repo': 'adian2020/LG6851F-Pro',
-                        'commit': '0e1518ed632388e814032e0831560d22d9488981',
-                        'version': version[1]})
+        commit = re.search(r'^PKG_UPSTREAM_COMMIT:=([0-9a-f]{40})$', recipe, re.M)
+        if not commit and repo != 'adian2020/LG6851F-Pro':
+            raise RuntimeError(f'{package}: missing upstream commit')
+        record = {'package': package, 'repo': repo, 'version': version[1],
+                  'commit': commit[1] if commit else '0e1518ed632388e814032e0831560d22d9488981'}
+        upstream = re.search(r'^PKG_UPSTREAM_VERSION:=(.+)$', recipe, re.M)
+        if upstream:
+            record['upstream_version'] = upstream[1]
+        records.append(record)
     configured=set(re.findall(r'^src-(?:git|link)\s+(\S+)',(ROOT/'feeds.conf.default').read_text(),re.M))
     for feed in sorted((ROOT / 'feeds').iterdir()):
         if feed.name in configured and (feed / '.git').exists():

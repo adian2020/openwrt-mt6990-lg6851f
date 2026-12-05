@@ -151,7 +151,7 @@ jobs:
           for package in nikki luci-app-nikki luci-i18n-nikki-zh-cn mihomo-meta; do
             grep -qx "CONFIG_PACKAGE_${package}=m" .config || { echo "Missing optional Pro service package $package"; exit 1; }
           done
-          for package in luci-app-openclash mihomo-openclash-core; do
+          for package in luci-app-openclash mihomo-openclash-core tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn; do
             grep -qx "CONFIG_PACKAGE_${package}=y" .config || { echo "Missing Pro service package $package"; exit 1; }
           done
 
@@ -307,6 +307,18 @@ jobs:
           done
           unsquashfs -cat "$rootfs" usr/libexec/lg6851f-openclash-firewall |
             cmp - package/vendor/luci-app-openclash/root/usr/libexec/lg6851f-openclash-firewall
+          core_hash="$(sed -n 's/^PKG_HASH:=//p' package/vendor/mihomo-openclash-core/Makefile)"
+          unsquashfs -cat "$rootfs" usr/lib/mihomo-openclash/mihomo.gz |
+            sha256sum -c <(printf '%s  -\n' "$core_hash")
+          unsquashfs -cat "$rootfs" etc/openclash/core/clash_meta |
+            cmp - package/vendor/mihomo-openclash-core/files/clash_meta
+          unsquashfs -cat "$rootfs" etc/uci-defaults/99-lg6851f-smart-core |
+            cmp - package/vendor/mihomo-openclash-core/files/etc/uci-defaults/99-lg6851f-smart-core
+          test -x "${roots[0]}/usr/sbin/tailscaled"
+          test -x "${roots[0]}/usr/sbin/tailscale"
+          for path in usr/share/luci/menu.d/luci-app-tailscale-community.json usr/share/rpcd/acl.d/luci-app-tailscale-community.json; do
+            unsquashfs -cat "$rootfs" "$path" | cmp - "feeds/luci/applications/luci-app-tailscale-community/root/$path"
+          done
           unsquashfs -cat "$rootfs" etc/config/lg6851f_fair_qos | grep -Ex "[[:space:]]*option enabled '0'" >/dev/null
           test -x "${roots[0]}/usr/bin/sing-box"
           test -x "${roots[0]}/etc/init.d/homeproxy"
