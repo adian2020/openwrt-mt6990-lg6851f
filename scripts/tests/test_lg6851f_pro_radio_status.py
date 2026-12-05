@@ -31,7 +31,8 @@ function atrun(cmd) {
         with tempfile.TemporaryDirectory() as directory:
             fixture = Path(directory) / "radio.uc"
             fixture.write_text(f"import {{parse_ca, ca_view, ca_refresh_due, nr_arfcn_mhz, ca_primary_bandwidth}} from {json.dumps(str(CA))};\n" + '''
-let files = { '/proc/sys/kernel/random/boot_id': 'test-boot' }, mtimes = {}, commands = [];
+let files = { '/proc/sys/kernel/random/boot_id': 'test-boot' }, mtimes = {}, commands = [], jobs = [];
+function system(cmd) { push(jobs, cmd); return 0; }
 function readfile(path) { return files[path] ?? null; }
 function access(path) { return path in files; }
 function stat(path) { return access(path) ? {mtime:mtimes[path]??time()} : null; }
@@ -184,41 +185,45 @@ printf('%J',{mixed:parse_ecell('+ECELL: 3,'+lte+','+neighbor+','+unsupported),
                 [("lte", 3, 284), ("lte", 5, 155)],
             )
 
-    def test_lte_neighbor_query_is_used_only_for_serving_without_lte_neighbors(self):
+    def test_lte_neighbor_refresh_publishes_native_measurements(self):
         result = self.run_radio(r'''
-let lte={rat:'lte',serving:true,band:3,pci:284,arfcn:1550};
-let nr={rat:'nr',serving:true,band:78,pci:63,arfcn:633984};
-let rows=read_lte_neighbors([lte]);
-let ignored=read_lte_neighbors([nr]);
-let present=read_lte_neighbors([lte,...rows]);
-replies['AT+QENG="neighbourcell"']='+QENG: "neighbourcell inter","LTE",2452,155,-12,-104,-74,14\nERROR';
-let failed=read_lte_neighbors([lte]);
+let now=time(), modes=['QL_NW_MODE_LTE','QL_NW_MODE_WCDMA_LTE_NR5G'];
 let views=[];
-for(let mode in ['QL_NW_MODE_LTE','QL_NW_MODE_WCDMA_LTE_NR5G']){
+for(let mode in modes){
  files[NATIVE_MODE_CACHE]='The current nwomde:\n'+mode+'\n';
- let snapshot={radio_context:cell_context().scope};
- remember_ecell(snapshot,[lte,...rows],time());
+ let scope=cell_context().scope;
+ let snapshot={radio_context:scope,slow_ts:now-1,ecell:[{serving:true,rat:'lte'}]};
+ let first=lte_neighbors_due(snapshot,now);
+ let recent_attempt=lte_neighbors_due({...snapshot,ecell_attempt_ts:now-19},now);
  files[CACHE]=sprintf('%J',snapshot);
- push(views,build_cell());
+ kick_radio({at_interval:25,at_slow_interval:60},true);
+ delete files[LOCK];
+ collect_cells(snapshot,scope);
+ let current=build_cell();
+ let fresh=lte_neighbors_due(snapshot,now+21);
+ let expired=lte_neighbors_due(snapshot,now+130);
+ push(views,{first,recent_attempt,fresh,expired,current,slow_ts:snapshot.slow_ts,now});
 }
-printf('%J',{rows,present,ignored,failed,commands,views});
-''', {'AT+QENG="neighbourcell"': '\n'.join([
-            '+QENG: "neighbourcell intra","LTE",1550,284,-10,-97,-74,14',
-            '+QENG: "neighbourcell inter","LTE",2452,155,-12,-104,-85,14,10,4,3,5',
-            '+QENG: "neighbourcell inter","LTE",2452,155,-12,-104,-85,14,10,4,3,5',
-            '+QENG: "neighbourcell inter","LTE",2452,156,-32768,-32768,-32768,255',
-            '+QENG: "neighbourcell","WCDMA",10564,1,2,3,156,-109,-12,0',
-            'OK',
+printf('%J',{views,commands,jobs});
+''', {"AT+ECELL": "+ECELL: 4," + ",".join([
+            "7,01,01,460,11,142,44,15,255,255,,14,255,,1750",
+            "7,FF,FF,,,142,40,26,255,255,,9,255,,100",
+            "7,FF,FF,,,143,37,0,255,255,,14,255,,1750",
+            "7,FF,FF,,,144,30,6,255,255,,9,255,,1750",
         ])})
-        self.assertEqual(result["commands"], ['AT+QENG="neighbourcell"'] * 2)
-        self.assertEqual(result["present"], [])
-        self.assertEqual(result["ignored"], [])
-        self.assertEqual(result["failed"], [])
-        self.assertEqual([(row["band"], row["pci"], row["rsrp"], row["rsrq"], row["sinr"]) for row in result["rows"]],
-                         [(5, 155, -104, -12, 8), (5, 156, None, None, None)])
+        self.assertEqual(result["commands"], ["AT+ECELL", "AT+ECELL"])
+        self.assertEqual(len(result["jobs"]), 2)
+        self.assertTrue(all(" collect cells " in job for job in result["jobs"]))
         for view in result["views"]:
-            self.assertEqual([row["pci"] for row in view["current_cells"]], [284])
-            self.assertEqual([row["pci"] for row in view["neigh"] if not row["serving"]], [155, 156])
+            self.assertTrue(view["first"])
+            self.assertFalse(view["recent_attempt"])
+            self.assertFalse(view["fresh"])
+            self.assertTrue(view["expired"])
+            self.assertEqual(view["slow_ts"], view["now"] - 1)
+            self.assertEqual([row["pci"] for row in view["current"]["current_cells"]], [142])
+            neighbors = [row for row in view["current"]["neigh"] if not row["serving"]]
+            self.assertEqual([(r["band"], r["arfcn"], r["pci"]) for r in neighbors[:2]],
+                             [(1, 100, 142), (3, 1750, 143)])
 
     def test_lte_serving_only_retains_neighbors_only_for_same_cell_and_time_limit(self):
         result = self.run_radio(r'''

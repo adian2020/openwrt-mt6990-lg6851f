@@ -48,7 +48,7 @@ const CPU_CACHE='/tmp/fiberhomedash.cpu.json';
 const SAMPLER = '/tmp/fiberhomedash.sampler';
 const LEASES = '/tmp/dhcp.leases';
 
-const AT_TTL = 20;		/* seconds between two AT+ECELL snapshots */
+const LTE_NEIGHBOR_RETRY = 20;   /* while the cell page is open */
 let batch_deadline = 0;
 const COLLECT_MAX = 120;	/* a stale collector lock is ignored after this */
 const STATE_STALE = 90;	/* the vendor state file is trusted up to this age */
@@ -352,34 +352,6 @@ function parse_ecell(text) {
 	return cells[0]?.serving ? cells : null;
 }
 
-function read_lte_neighbors(measured) {
-	let serving = measured?.[0];
-	if (serving?.rat != 'lte' || length(filter(measured, row => !row.serving && row.rat == 'lte')) ||
-	    access(CONTROL_ACTIVE)) return [];
-	let lines = map(split(atrun('AT+QENG="neighbourcell"'), '\n'), line => trim(line));
-	if (index(lines, 'OK') < 0) return [];
-	let rows = [], seen = {};
-	for (let line in lines) {
-		if (index(line, '+QENG:') != 0) continue;
-		let fields = csvsplit(substr(line, 6));
-		if (length(fields) < 8 || fields[1] != 'LTE' ||
-		    index(['neighbourcell intra', 'neighbourcell inter'], fields[0]) < 0) continue;
-		let arfcn = intval(fields[2]), pci = intval(fields[3]);
-		if (arfcn == null || arfcn < 0 || arfcn > 262143 || pci == null || pci < 0 || pci > 503 ||
-		    (arfcn == serving.arfcn && pci == serving.pci)) continue;
-		let id = arfcn + ':' + pci;
-		if (seen[id]) continue;
-		seen[id] = true;
-		// QENG gives RSRP/RSRQ directly, with a separate LTE SINR index.
-		let rsrp = num(fields[5]), rsrq = num(fields[4]), sinr = intval(fields[7]);
-		push(rows, { serving: false, rat: 'lte', band: band_of(arfcn, 7), arfcn, pci,
-			rsrp: rsrp != null && rsrp >= -160 && rsrp <= -30 ? rsrp : null,
-			rsrq: rsrq != null && rsrq >= -40 && rsrq <= 0 ? rsrq : null,
-			sinr: sinr != null && sinr >= 0 && sinr <= 25 ? 2 * sinr - 20 : null });
-	}
-	return rows;
-}
-
 function recent_cell(ts, now) {
  return ts!=null && now>=ts && now-ts<=CELL_MAX_AGE;
 }
@@ -398,6 +370,13 @@ function remember_ecell(out, measured, now) {
   }
  }
  out.ecell=rows;out.ecell_ts=now;
+}
+
+function lte_neighbors_due(cache, now) {
+ let attempt=cache?.ecell_attempt_ts??0;
+ if(now>=attempt&&now-attempt<LTE_NEIGHBOR_RETRY)return false;
+ return !length(filter(cache?.ecell??[], row => !row.serving && row.rat=='lte' &&
+  recent_cell(row.sample_ts??cache.ecell_ts,now)));
 }
 
 function regstat(name) {
@@ -444,6 +423,14 @@ function cell_context(state) {
  if(fast?.radio_context!=base)fast=null;
  let revision=fast?.revision??0;
  return {scope:sprintf('%J',[base,revision]),epoch:epoch+':'+revision,fast};
+}
+
+function collect_cells(out, scope) {
+ let measured=parse_ecell(atrun('AT+ECELL'));
+ if(access(CONTROL_ACTIVE)||scope!=cell_context().scope)return false;
+ remember_ecell(out,measured,time());
+ storejson(CACHE,CACHE_NEW,out);
+ return true;
 }
 
 /* Our own pid, read from /proc/self/stat (ucode has no getpid()). */
@@ -506,7 +493,7 @@ function kick_collect(force, kind, cfg) {
 		 * (busybox applets), and rpcd hands us /bin:/usr/bin:/sbin:/usr/sbin */
 		system(sprintf('PATH=/bin:/usr/bin:/sbin:/usr/sbin; export PATH; ' +
 			'setsid nice -n 10 /usr/bin/timeout -k 2 %d ucode %s collect%s >/dev/null 2>&1 </dev/null &',
-			COLLECT_MAX, shellquote(SELF), fast ? ' fast' : ''));
+			COLLECT_MAX, shellquote(SELF), kind == 'full' ? '' : ' ' + kind));
 	} catch (e) { }
 }
 
@@ -653,7 +640,7 @@ function refresh_radio_due(sample) {
 
 /* A full round also updates the fast snapshot. Give it priority when both
  * tiers are due, rather than continually starting fast rounds ahead of it. */
-function kick_radio(cfg) {
+function kick_radio(cfg, watch_cells) {
  if (collect_running(LOCK) || collect_running(LOCK_FAST)) return;
  cfg = cfg ?? config();
  let slow = loadcache(), stamp = intval(slow?.slow_ts);
@@ -662,6 +649,10 @@ function kick_radio(cfg) {
  else if (slow?.ecell?.[0]?.rat=='nr' && fast?.family=='lte' &&
           (fast.signal_ts??fast.reg_ts??0)>=(slow.ecell_ts??0)) {
   kick_collect(false,'full',cfg);return;
+ }
+ if(watch_cells && (fast?.family ?? (lte_only_mode()?'lte':slow?.ecell?.[0]?.rat))=='lte' &&
+    lte_neighbors_due(slow,time())){
+  kick_collect(true,'cells',cfg);return;
  }
  let missing_cells = !length(slow?.ecell ?? []);
  let retry = intval(slow?.ecell_attempt_ts) ?? 0;
@@ -744,16 +735,7 @@ function collect_inner(fast,ca_reserved) {
 	out.radio_context=scope;
 	out.ts = time();
  // Bootstrap cell data first; slow identity and bearer reads must not hide it.
- let measured = parse_ecell(atrun('AT+ECELL'));
- remember_ecell(out,measured,time());
- if(scope!=cell_context().scope)return;
- storejson(CACHE, CACHE_NEW, out);
- let neighbors=fresh_radio.family=='nr'?[]:read_lte_neighbors(measured);
- if(length(neighbors)){
-  if(scope!=cell_context().scope)return;
-  remember_ecell(out,[...measured,...neighbors],time());
-  storejson(CACHE,CACHE_NEW,out);
- }
+ if(!collect_cells(out,scope))return;
  // A cold/temporarily busy modem gets a short bounded retry, not a full
  // expensive identity sweep followed by a 60-second empty-list wait.
  if (!length(out.ecell ?? [])) return;
@@ -877,12 +859,19 @@ function collect_inner(fast,ca_reserved) {
 	if(scope==cell_context().scope)storejson(CACHE, CACHE_NEW, out);
 }
 
-function collect(fast) {
+function collect(kind) {
  if(access(CONTROL_ACTIVE))return;
  batch_deadline=time()+COLLECT_MAX;
  let guard = open(AT_GUARD, 'a');
  if (!guard || !guard.lock('xn')) return;
- try { let reserved=reserve_ca();collect_inner(fast,reserved); } catch (e) { }
+ try {
+  if(kind=='cells'){
+   writefile(LOCK,sprintf('%d %d',own_pid()??0,time()));
+   let scope=cell_context().scope, cache=loadcache();
+   collect_cells(cache?.radio_context==scope?cache:{radio_context:scope},scope);
+  }
+  else collect_inner(kind=='fast',reserve_ca());
+ } catch (e) { }
  guard.lock('u'); guard.close();
 }
 
@@ -1616,7 +1605,7 @@ function sampler_tick(cfg,defer_slow) {
  }
  // All automatic AT scheduling belongs to this lane. Cache TTLs enforce 25s/60s cadence.
  if(!defer_slow && (active||radio_active)){
-  kick_ca();kick_radio(cfg);
+  kick_ca();kick_radio(cfg,radio_active);
   if(access(CA_PENDING)&&ca_ready()&&!collect_running(LOCK)&&!collect_running(LOCK_FAST))kick_collect(true,'fast',cfg);
  }
  guard.lock('u');guard.close();
@@ -1708,7 +1697,7 @@ const methods = {
  cell_status:{call:function(){
   kick_ca();
   writefile(RADIO_WATCH,''+monotonic());
-  kick_radio();kick_sampler();
+  kick_radio(null,true);kick_sampler();
   return {cell:build_cell()};
  }},
  traffic: {call:function() {
@@ -1771,7 +1760,7 @@ function cli_arg(n) {
 
 switch (cli_arg(0)) {
 case 'collect':
-	try { collect(cli_arg(1) == 'fast'); } catch (e) { }
+	try { collect(cli_arg(1)); } catch (e) { }
 	try {
 		let lockfile = cli_arg(1) == 'fast' ? LOCK_FAST : LOCK;
 		if (intval(split(trim(readstr(lockfile) ?? ''), ' ')[0]) == own_pid()) unlink(lockfile);
