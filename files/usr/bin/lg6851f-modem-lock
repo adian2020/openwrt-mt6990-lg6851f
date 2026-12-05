@@ -207,7 +207,7 @@ verify_bands() {
 		nr_supported="$(printf '%s\n' "$actual" | sed -n 's/.*nr band info[[:space:]]*=[[:space:]]*\([0-9A-Fa-f]*\).*/\1/p' | sed -n '2p')"
 		[ "$(printf '%s:%s' "$lte_mask" "$nr_mask" | tr A-F a-f)" = \
 			"$(printf '%s:%s' "$lte_supported" "$nr_supported" | tr A-F a-f)" ] || {
-			echo 'ERROR=reset bands do not match the locally reported supported masks'
+			echo "ERROR=reset bands do not match supported masks (LTE $lte_mask / ${lte_supported:-unavailable}, NR $nr_mask / ${nr_supported:-unavailable})"
 			return 5
 		}
 	elif ! bands_match "$lte_mask" "$wanted_lte" "$LTE_ALLOWED" ||
@@ -318,12 +318,24 @@ case "$action" in
 	reset-bands)
 		begin_transaction || exit $?
 		output="$({ printf '0\n20\n2\n3\n'; snapshot_tail; } | run_sample)"; rc=$?
-		printf '%s\n' "$output"
-		[ "$rc" -eq 0 ] && printf '%s\n' "$output" | grep -Fq 'set or restore band success!' || rc=5
-		if [ "$rc" -eq 0 ]; then
+		if [ "$rc" -eq 0 ] && printf '%s\n' "$output" | grep -Fq 'set or restore band success!'; then
 			verified="$(verify_bands __supported__ __supported__ "$output")"; rc=$?
-			printf '%s\n' "$verified"
+			if [ "$rc" -ne 0 ]; then
+				# The first query is in the write session. Confirm after its
+				# release cooldown without sending a second restoration.
+				progress verifying_bands
+				if snapshot="$({ printf '0\n'; snapshot_tail; } | run_sample)"; then
+					output="$snapshot"
+					verified="$(verify_bands __supported__ __supported__ "$output")"; rc=$?
+				else
+					printf '%s\n' 'ERROR=follow-up band snapshot could not be read'
+				fi
+			fi
+		else
+			[ "$rc" -ne 0 ] || rc=5
+			verified='ERROR=modem did not acknowledge restoring automatic bands'
 		fi
+		printf '%s\n%s\n' "$output" "$verified"
 		end_transaction "$rc"; rc=$?
 		[ "$rc" -eq 0 ] || exit "$rc"
 		save_state none "BOOT_ID=$(cat /proc/sys/kernel/random/boot_id)" "STATUS=verified" "$verified"

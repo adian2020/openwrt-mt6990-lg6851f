@@ -68,7 +68,7 @@ return view.extend({
   }
  },
  actionLabel(action){return {'get':'刷新锁定状态','apply-bands':'频段锁定','set-cell':'小区锁定','clear-cell':'解除小区锁定','reset-bands':'频段恢复自动','reset-all':'全部恢复自动','set-mode':'网络模式','set-endc':'EN-DC 设置'}[action]||'模组操作';},
- phaseLabel(phase){return {preparing:'等待数据通道空闲',applying:'原厂接口正在应用',recovering:'正在恢复蜂窝数据',verifying:'正在确认服务小区',reading:'正在读取原厂状态'}[phase]||'等待原厂接口返回';},
+ phaseLabel(phase){return {preparing:'等待数据通道空闲',applying:'原厂接口正在应用',recovering:'正在恢复蜂窝数据',verifying:'正在确认服务小区',verifying_bands:'正在重新读取频段掩码',reading:'正在读取原厂状态'}[phase]||'等待原厂接口返回';},
  syncJobFeedback(data){
   const j=data.job||{};if(!j.ID||this.busy||this.reading)return;
   if(['queued','running'].includes(j.STATUS)){
@@ -103,9 +103,10 @@ return view.extend({
  updateBandSummary(rat){
   const n=this.native||{},sup=rat==='nr'?n.supportedNR:n.supportedLTE,sel=this.selected(rat),current=n[rat]||[];
   const pending=sel.length!==current.length||sel.some(b=>!current.includes(b));
+  const automatic=sup?.length===current.length&&sup.every(b=>current.includes(b));
   if(pending)this.dirtyRats.add(rat);else this.dirtyRats.delete(rat);this.dirty=!!this.dirtyRats.size;
   this.el(rat+'-bands').querySelectorAll('label').forEach(label=>{const input=label.querySelector('input');label.classList.toggle('pending',input.checked!==current.includes(+input.value));});
-  this.el(rat+'-summary').textContent=!sup?.length?'等待原生频段能力':pending?`待应用：${sel.length} 个`:current.length===sup.length?`自动（支持 ${sup.length} 个）`:`已锁 ${current.length} 个：${current.map(b=>(rat==='nr'?'n':'B')+b).join('、')}`;
+  this.el(rat+'-summary').textContent=!sup?.length?'等待原生频段能力':pending?`待应用：${sel.length} 个`:automatic?`自动（支持 ${sup.length} 个）`:`已锁 ${current.length} 个：${current.map(b=>(rat==='nr'?'n':'B')+b).join('、')}`;
  },
  selectBands(rat,checked){this.el(rat+'-bands').querySelectorAll('input').forEach(e=>e.checked=checked);this.updateBandSummary(rat);this.message(checked?'已全选，点击应用后恢复该制式全部支持频段。':'已全不选；请选择需要锁定的频段后再应用。',rat);},
  async job(action,args,scope){
@@ -137,7 +138,8 @@ return view.extend({
      else if(['reset-bands','reset-all','set-cell'].includes(action))this.dirtyRats.clear();
      this.paintControls(d,true);
      const n=this.native;
-     const detail=action==='apply-bands'?'；NR '+n.nr.map(b=>'n'+b).join('、')+' / LTE '+n.lte.map(b=>'B'+b).join('、'):'';
+     const detail=action==='apply-bands'?'；NR '+n.nr.map(b=>'n'+b).join('、')+' / LTE '+n.lte.map(b=>'B'+b).join('、'):
+      action==='reset-bands'?'；LTE 与 NR 已恢复全部支持频段，当前驻留由网络选择':'';
      this.message(this.actionLabel(action)+'已完成，原厂接口已返回并读回当前设置'+detail+'。',this.activeScope,'success');break;
     }
     this.message(this.actionLabel(action)+'：'+this.phaseLabel(j.PHASE)+'（'+Math.floor((Date.now()-started)/1000)+' 秒）',this.activeScope,'pending');
@@ -274,7 +276,7 @@ return view.extend({
    section('恢复自动',[
     E('div',{'class':'lg-row'},[this.button('频段恢复自动',()=>this.job('reset-bands')),this.button('全部重置为自动',()=>this.job('reset-all'),'lg-danger')]),
     feedback('auto'),
-    E('p',{'class':'lg-muted'},'全部重置会解除小区锁定、恢复支持的全部频段，并将网络模式和 EN-DC 恢复为自动。')]),
+    E('p',{'class':'lg-muted'},'频段恢复自动会开放全部支持频段，实际驻留由网络选择。全部重置还会解除小区锁定，并将网络模式和 EN-DC 恢复为自动。')]),
    E('div',{id:'lg-cache-note','class':'lg-muted'},'状态和载波使用共享缓存，信号按 25 秒采集。'),
    E('details',{toggle:ev=>{const root=this.root;if(ev.target.open)getDetail().then(d=>{if(!this.disposed&&this.root===root)this.el('native-raw').textContent=(d.raw||'')+'\n\n'+(d.log||'');}).catch(()=>{if(!this.disposed&&this.root===root)this.message('原生记录读取暂不可用。');});}},[E('summary',{'class':'lg-muted'},'原生读回与操作记录'),E('pre',{id:'lg-native-raw'})])
   ]);
