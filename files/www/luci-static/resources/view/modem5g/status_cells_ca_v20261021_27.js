@@ -221,12 +221,22 @@ return view.extend({
   const caSignature=JSON.stringify([c.ca?.valid,c.ca?.reason,c.ca?.ts,c.ca?.carriers]);
   if(this._caSignature!==caSignature){this.el('ca-rows').replaceChildren(...CA.rows(c.ca));this._caSignature=caSignature;}
   this.updateLockDisplay();
-  const signature=JSON.stringify(this.cells.map(r=>[r.active,r.serving,r.rat,r.band,r.pci,r.arfcn,r.rsrp,r.rsrq,r.sinr,r.retained]));
+  const signature=JSON.stringify(this.cells.map(r=>[r.active,r.serving,r.rat,r.band,r.pci,r.arfcn,r.rsrp,r.rsrq,r.sinr,r.retained,r.historical,r.sample_ts]));
   if(this._cellsSignature!==signature){
-   this.el('neighbors-note').hidden=!this.cells.some(row=>!row.active&&row.retained);
+   const note=this.el('neighbors-note'), historical=this.cells.some(row=>row.historical);
+   const retained=this.cells.some(row=>!row.active&&row.retained);
+   note.hidden=!(historical||retained);
+   note.textContent=historical?'历史记录来自本次开机、同一 SIM 的实际 LTE 测量。锁频期间由模组上报的数据自动更新。':'暂显示上次有效邻区测量，正在等待新数据。';
    for(const [id,serving] of [['cells',true],['neighbors',false]]){
     const items=this.cells.filter(row=>row.active===serving);
-    this.el(id).replaceChildren(...(items.length?items.map(row=>E('tr',{'data-cell':'1',click:()=>this.chooseCell(row)},[bandLabel(row),row.pci,row.arfcn,text(row.rsrp),text(row.rsrq),text(row.sinr)].map(v=>E('td',{},String(v))))):[E('tr',{},E('td',{colspan:6},serving?'当前没有服务小区测量数据':'当前没有邻区测量数据'))]));
+    this.el(id).replaceChildren(...(items.length?items.map(row=>{
+     const label=row.historical?[
+      bandLabel(row),E('br'),E('small',{class:'lg-muted'},'历史 · '+new Date(row.sample_ts*1000).toLocaleString())
+     ]:bandLabel(row);
+     const metrics=[row.pci,row.arfcn,text(row.rsrp),text(row.rsrq),text(row.sinr)];
+     return E('tr',row.historical?{}:{'data-cell':'1',click:()=>this.chooseCell(row)},
+      [E('td',{},label),...metrics.map(v=>E('td',{},String(v)))]);
+    }):[E('tr',{},E('td',{colspan:6},serving?'当前没有服务小区测量数据':'本次开机暂无邻区测量数据'))]));
    }
    this._cellsSignature=signature;
   }

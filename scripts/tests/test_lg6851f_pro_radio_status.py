@@ -231,6 +231,41 @@ printf('%J',{views,commands,jobs});
             self.assertEqual([(r["band"], r["arfcn"], r["pci"]) for r in neighbors[:2]],
                              [(1, 100, 142), (3, 1750, 143)])
 
+    def test_neighbor_history_survives_lte_band_lock_but_not_sim_or_boot_change(self):
+        result = self.run_radio(r'''
+let now=time(), bands='AT+ECELL';
+files[STATE]="ICCID=test-sim";
+files[NATIVE_MODE_CACHE]="The current nwomde:\nQL_NW_MODE_LTE\n";
+let scope=cell_context().scope;
+let original={radio_context:scope};
+collect_cells(original,scope);
+let before=load_lte_history(lte_history_scope());
+files[RADIO_GENERATION]=now+':new-band-lock';
+scope=cell_context().scope;
+replies[bands]='+ECELL: 1,7,01,01,460,11,142,44,15,255,255,,14,255,,100';
+collect_cells({radio_context:scope},scope);
+let locked=build_cell(), history=load_lte_history(lte_history_scope());
+remember_lte_neighbors([{serving:false,rat:'lte',band:3,arfcn:1750,pci:143,rsrp:-98}],now+121);
+let updated=load_lte_history(lte_history_scope());
+files[STATE]="ICCID=other-sim";
+let replaced=load_lte_history(lte_history_scope());
+files[STATE]="ICCID=test-sim";
+files['/proc/sys/kernel/random/boot_id']='restarted';
+let rebooted=load_lte_history(lte_history_scope());
+printf('%J',{before,locked,history,updated,replaced,rebooted});
+''', {"AT+ECELL": "+ECELL: 3," + ",".join([
+            "7,01,01,460,11,142,44,15,255,255,,14,255,,1750",
+            "7,FF,FF,,,142,40,26,255,255,,9,255,,100",
+            "7,FF,FF,,,143,37,0,255,255,,14,255,,1750",
+        ])})
+        self.assertEqual([r["arfcn"] for r in result["locked"]["current_cells"]], [100])
+        self.assertEqual([r["arfcn"] for r in result["locked"]["neigh"]], [100])
+        self.assertEqual(result["history"], result["before"])
+        self.assertEqual([(r["arfcn"], r["pci"], r["rsrp"]) for r in result["updated"]],
+                         [(1750, 143, -98), (100, 142, -100)])
+        self.assertEqual(result["replaced"], [])
+        self.assertEqual(result["rebooted"], [])
+
     def test_lte_serving_only_retains_neighbors_only_for_same_cell_and_time_limit(self):
         result = self.run_radio(r'''
 let now=time(), scope=cell_context().scope;

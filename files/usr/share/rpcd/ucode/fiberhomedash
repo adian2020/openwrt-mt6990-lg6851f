@@ -25,6 +25,8 @@ const CONTROL_ACTIVE = '/tmp/lg6851f-modem-control.active';
 const RADIO_GENERATION = '/tmp/lg6851f-modem-radio-generation';
 const NATIVE_MODE_CACHE = '/tmp/lg6851f-modem-ui-native.cache';
 const CACHE = '/tmp/fiberhomedash.cache.json';
+const LTE_NEIGHBOR_HISTORY = '/tmp/fiberhomedash.lte-neighbors.json';
+const LTE_NEIGHBOR_HISTORY_LIMIT = 64;
 const CA_CACHE='/tmp/lg6851f-ca.json';
 const CA_ATTEMPT='/tmp/lg6851f-ca.attempt';
 const CA_PENDING='/tmp/lg6851f-ca.pending';
@@ -430,10 +432,40 @@ function cell_context(state) {
  return {scope:sprintf('%J',[base,revision]),epoch:epoch+':'+revision,fast};
 }
 
+// Saved LTE measurements survive a band change, but never feed live signal,
+// carrier state or the neighbor resampling schedule.
+function lte_history_scope() {
+ let state=readkv(STATE), boot=readstr('/proc/sys/kernel/random/boot_id');
+ let sim=state.ICCID||state.IMSI;
+ return boot&&sim?sprintf('%J',[boot,sim]):null;
+}
+
+function load_lte_history(scope) {
+ let saved=loadjson(LTE_NEIGHBOR_HISTORY);
+ return scope!=null&&saved?.scope==scope&&type(saved.rows)=='array'?saved.rows:[];
+}
+
+function remember_lte_neighbors(measured, now) {
+ let rows=filter(measured??[], row => row.rat=='lte' && !row.serving);
+ let scope=lte_history_scope();
+ if(!scope||!length(rows))return;
+ let latest=[], seen={};
+ for(let row in [...map(rows,r => ({rat:r.rat,band:r.band,arfcn:r.arfcn,pci:r.pci,
+  rsrp:r.rsrp,rsrq:r.rsrq,sinr:r.sinr,sample_ts:now})),...load_lte_history(scope)]){
+  let key=row.arfcn+':'+row.pci;
+  if(seen[key])continue;
+  seen[key]=true;push(latest,row);
+  if(length(latest)>=LTE_NEIGHBOR_HISTORY_LIMIT)break;
+ }
+ storejson(LTE_NEIGHBOR_HISTORY,LTE_NEIGHBOR_HISTORY+'.new',{scope,rows:latest});
+}
+
 function collect_cells(out, scope) {
  let measured=parse_ecell(atrun('AT+ECELL'));
  if(access(CONTROL_ACTIVE)||scope!=cell_context().scope)return false;
- remember_ecell(out,measured,time());
+ let now=time();
+ remember_ecell(out,measured,now);
+ remember_lte_neighbors(measured,now);
  storejson(CACHE,CACHE_NEW,out);
  return true;
 }
@@ -1703,7 +1735,9 @@ const methods = {
   kick_ca();
   writefile(RADIO_WATCH,''+monotonic());
   kick_radio(null,true);kick_sampler();
-  return {cell:build_cell()};
+  let cell=build_cell();
+  if(cell.reg.act==7&&cell.health.registered)cell.lte_neighbor_history=load_lte_history(lte_history_scope());
+  return {cell};
  }},
  traffic: {call:function() {
   writefile(WATCH,''+monotonic());kick_sampler();
