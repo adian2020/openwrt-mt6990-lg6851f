@@ -201,8 +201,11 @@ for(let mode in modes){
  collect_cells(snapshot,scope);
  let current=build_cell();
  let fresh=lte_neighbors_due(snapshot,now+21);
+ let due=lte_neighbors_due(snapshot,snapshot.ecell_ts+60);
+ let sampled_before_expiry=lte_neighbors_due(snapshot,snapshot.ecell_ts+99);
+ let retry_limited=lte_neighbors_due({...snapshot,ecell_attempt_ts:snapshot.ecell_ts+95},snapshot.ecell_ts+99);
  let expired=lte_neighbors_due(snapshot,now+130);
- push(views,{first,recent_attempt,fresh,expired,current,slow_ts:snapshot.slow_ts,now});
+ push(views,{first,recent_attempt,fresh,due,sampled_before_expiry,retry_limited,expired,current,slow_ts:snapshot.slow_ts,now});
 }
 printf('%J',{views,commands,jobs});
 ''', {"AT+ECELL": "+ECELL: 4," + ",".join([
@@ -218,6 +221,9 @@ printf('%J',{views,commands,jobs});
             self.assertTrue(view["first"])
             self.assertFalse(view["recent_attempt"])
             self.assertFalse(view["fresh"])
+            self.assertTrue(view["due"])
+            self.assertTrue(view["sampled_before_expiry"])
+            self.assertFalse(view["retry_limited"])
             self.assertTrue(view["expired"])
             self.assertEqual(view["slow_ts"], view["now"] - 1)
             self.assertEqual([row["pci"] for row in view["current"]["current_cells"]], [142])

@@ -49,6 +49,7 @@ const SAMPLER = '/tmp/fiberhomedash.sampler';
 const LEASES = '/tmp/dhcp.leases';
 
 const LTE_NEIGHBOR_RETRY = 20;   /* while the cell page is open */
+const LTE_NEIGHBOR_REFRESH = 60; /* refresh before CELL_MAX_AGE */
 let batch_deadline = 0;
 const COLLECT_MAX = 120;	/* a stale collector lock is ignored after this */
 const STATE_STALE = 90;	/* the vendor state file is trusted up to this age */
@@ -375,8 +376,12 @@ function remember_ecell(out, measured, now) {
 function lte_neighbors_due(cache, now) {
  let attempt=cache?.ecell_attempt_ts??0;
  if(now>=attempt&&now-attempt<LTE_NEIGHBOR_RETRY)return false;
- return !length(filter(cache?.ecell??[], row => !row.serving && row.rat=='lte' &&
-  recent_cell(row.sample_ts??cache.ecell_ts,now)));
+ for(let row in cache?.ecell??[]){
+  if(row.serving||row.rat!='lte')continue;
+  let stamp=row.sample_ts??cache.ecell_ts;
+  if(stamp!=null&&now>=stamp&&now-stamp<LTE_NEIGHBOR_REFRESH)return false;
+ }
+ return true;
 }
 
 function regstat(name) {
