@@ -168,6 +168,58 @@ printf('%J',{cell, truncated:parse_ecell('+ECELL: 2,'+rawone),
         self.assertEqual([(c["band"], c["rsrp"], c["rsrq"], c["sinr"]) for c in cell["neigh"] if not c["serving"]],
                          [(5, -105, -12, None)])
 
+    def test_ecell_decodes_extended_lte_records_without_shifting_neighbors(self):
+        result = self.run_radio(r'''
+let lte='7,01,01,460,11,284,43,65,255,255,,46,255,,1,1550';
+let neighbor='13,FF,FF,,,155,35,62,255,255,,255,255,,2452';
+let unsupported='13,FF,FF,,,156,34,62,255,255,,255,255,,633984';
+printf('%J',{mixed:parse_ecell('+ECELL: 3,'+lte+','+neighbor+','+unsupported),
+ all_extended:parse_ecell('+ECELL: 2,'+lte+','+replace(neighbor,/,2452$/,',1,2452')),
+ truncated:parse_ecell('+ECELL: 3,'+lte+','+neighbor)});
+''')
+        self.assertIsNone(result["truncated"])
+        for response in ("mixed", "all_extended"):
+            self.assertEqual(
+                [(row["rat"], row["band"], row["pci"]) for row in result[response]],
+                [("lte", 3, 284), ("lte", 5, 155)],
+            )
+
+    def test_lte_neighbor_query_is_used_only_for_serving_without_lte_neighbors(self):
+        result = self.run_radio(r'''
+let lte={rat:'lte',serving:true,band:3,pci:284,arfcn:1550};
+let nr={rat:'nr',serving:true,band:78,pci:63,arfcn:633984};
+let rows=read_lte_neighbors([lte]);
+let ignored=read_lte_neighbors([nr]);
+let present=read_lte_neighbors([lte,...rows]);
+replies['AT+QENG="neighbourcell"']='+QENG: "neighbourcell inter","LTE",2452,155,-12,-104,-74,14\nERROR';
+let failed=read_lte_neighbors([lte]);
+let views=[];
+for(let mode in ['QL_NW_MODE_LTE','QL_NW_MODE_WCDMA_LTE_NR5G']){
+ files[NATIVE_MODE_CACHE]='The current nwomde:\n'+mode+'\n';
+ let snapshot={radio_context:cell_context().scope};
+ remember_ecell(snapshot,[lte,...rows],time());
+ files[CACHE]=sprintf('%J',snapshot);
+ push(views,build_cell());
+}
+printf('%J',{rows,present,ignored,failed,commands,views});
+''', {'AT+QENG="neighbourcell"': '\n'.join([
+            '+QENG: "neighbourcell intra","LTE",1550,284,-10,-97,-74,14',
+            '+QENG: "neighbourcell inter","LTE",2452,155,-12,-104,-85,14,10,4,3,5',
+            '+QENG: "neighbourcell inter","LTE",2452,155,-12,-104,-85,14,10,4,3,5',
+            '+QENG: "neighbourcell inter","LTE",2452,156,-32768,-32768,-32768,255',
+            '+QENG: "neighbourcell","WCDMA",10564,1,2,3,156,-109,-12,0',
+            'OK',
+        ])})
+        self.assertEqual(result["commands"], ['AT+QENG="neighbourcell"'] * 2)
+        self.assertEqual(result["present"], [])
+        self.assertEqual(result["ignored"], [])
+        self.assertEqual(result["failed"], [])
+        self.assertEqual([(row["band"], row["pci"], row["rsrp"], row["rsrq"], row["sinr"]) for row in result["rows"]],
+                         [(5, 155, -104, -12, 8), (5, 156, None, None, None)])
+        for view in result["views"]:
+            self.assertEqual([row["pci"] for row in view["current_cells"]], [284])
+            self.assertEqual([row["pci"] for row in view["neigh"] if not row["serving"]], [155, 156])
+
     def test_lte_serving_only_retains_neighbors_only_for_same_cell_and_time_limit(self):
         result = self.run_radio(r'''
 let now=time(), scope=cell_context().scope;

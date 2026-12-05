@@ -310,13 +310,14 @@ def build_hostapd(args, includes, environment):
     print(output, flush=True)
 
 
-def set_open_wireless_defaults(path):
+def set_wireless_defaults(path):
     config = path.read_text()
+    if config.count("\toption encryption 'psk2'\n") != 2:
+        raise ValueError("固定 Pro 的两组 WPA2-PSK 默认配置与预期不符")
     replacements = (
-        ("\toption encryption 'psk2'\n", "\toption encryption 'none'\n", 2),
         ("\toption ssid 'LG6851F-PUBLIC-Pro-2G'\n", "\toption ssid 'LG6851F-Pro'\n", 1),
         ("\toption ssid 'LG6851F-PUBLIC-Pro-5G'\n", "\toption ssid 'LG6851F-Pro'\n", 1),
-        ("\toption key 'PUBLIC-FIRSTBOOT-REPLACES-THIS'\n", "", 2),
+        ("\toption key 'PUBLIC-FIRSTBOOT-REPLACES-THIS'\n", "\toption key '123456789000'\n", 2),
     )
     for original, replacement, count in replacements:
         if config.count(original) != count:
@@ -570,7 +571,7 @@ def stage_image(args, sources, environment):
     base_menu.unlink()
     # The Pro build turns the source rc wrapper into this init link at assembly.
     (args.work_dir / "network-runtime.txt").write_text("\n".join((*NETWORK_RUNTIME, NETWORK_MENU)) + "\n")
-    set_open_wireless_defaults(payload / "etc/config/wireless")
+    set_wireless_defaults(payload / "etc/config/wireless")
     add_wifi_rate_generation(payload / "www/luci-static/resources/network.js")
     prepare_turboacc(payload / "usr/libexec/lg6851f-turboacc")
     prepare_qdisc(payload / "usr/sbin/lg6851f-qdisc")

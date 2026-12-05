@@ -84,7 +84,7 @@ python3 scripts/lg6851f-build-pro-wireless.py \
 
 `cloud-build-stock-accel-port` 的独立 Actions 工作流先构建目标内核、mac80211 和 HNAT，再执行完整模块校验和 hostapd 构建。运行 `45915068532` 的候选 DTB、10 个模块、hostapd 和驱动修复报告已经通过产物 SHA256 校验。该次归档缺少内核 `Image`。新版流程在同一任务内组装并签名 A/B 镜像，再核对内核与符号表散列、候选设备树、实际 SquashFS 内的模块和 hostapd，以及两槽 `CONTROL`。实验镜像由 Actions 保存，实机启动及 WED 收发需要分别验收。[已验证的组件构建](https://github.com/adian2020/openwrt-mt6990-lg6851f/actions/runs/45915068532)
 
-通过 `LG6851F_PRO_WARP_IMAGE=1` 选择候选设备树和厂商无线栈。运行层取自固定 Pro 提交，校准从本机 `fh_data` 只读取得，启动确认继续由本分支负责。全新安装时 `LG6851F-Pro-2G`、`LG6851F-Pro-5G` 默认无密码。保留配置时，实验驱动支持标准 `radio0` 为 2.4 GHz、`radio1` 为 5 GHz 的映射，仅迁移驱动类型，保留 SSID、密码和开关。不兼容的映射会保留原配置，待通过有线管理调整。
+通过 `LG6851F_PRO_WARP_IMAGE=1` 选择候选设备树和厂商无线栈。运行层取自固定 Pro 提交，校准从本机 `fh_data` 只读取得，启动确认继续由本分支负责。保留配置时，实验驱动支持标准 `radio0` 为 2.4 GHz、`radio1` 为 5 GHz 的映射，并保留已修改的 SSID、密码和开关。不兼容的映射会保留原配置，待通过有线管理调整。
 
 配置阶段复用主构建的 feeds 兼容脚本。它从原始 `.config` 检查选项，避免未选配方的 Kconfig 循环进入索引。安装 feeds 后再次恢复原始配置，再核对无线内核模块及 hostapd 依赖仍为 `y`。
 
@@ -140,7 +140,8 @@ python3 scripts/lg6851f-build-pro-wireless.py \
 
 - 服务菜单预装 HomeProxy、简体中文词库和同批编译的 sing-box。HomeProxy 默认未配置出站节点，服务端默认关闭。
 - 镜像内的 `firmware.list` 指向这次构建的签名 APK 快照。升级时清除系统生成的公共 Snapshot 和已知旧源，保留自定义源文件。每个快照继续使用该镜像内置的公钥校验。
-- 2.4 GHz 和 5 GHz 默认都广播 `LG6851F-Pro`，由终端选择频段。两路射频各自保留配置，5 GHz 默认信道 44、BE/EHT80。保留配置升级时，成对的旧开放默认热点迁移到同名，已修改的热点名称和认证配置保留。
+- 2.4 GHz 和 5 GHz 默认都广播 `LG6851F-Pro`，使用 WPA2-PSK，初始密码为 `123456789000`。两路射频各自保留配置，5 GHz 默认信道 44、BE/EHT80。保留配置升级时，成对的旧开放默认热点迁移到同名，现有认证配置保留。
+- 驻留 LTE 时，状态与小区使用 `AT+ECELL` 的邻区记录。模组只上报服务小区时，采集器在本次慢速采样中尝试一次 `AT+QENG="neighbourcell"`。仅展示模组测得的邻区，缺少的信号字段显示为 `--`。
 - 防火墙「硬件流量卸载」和 TurboACC「软件 + 硬件流量分载」共用 `firewall.@defaults[0].flow_offloading`、`flow_offloading_hw`，均设置为 1。后一次保存决定这组配置。fw4 会在硬件卸载不可用时回退到软件分载，厂商 HNAT 和 WED 由各自驱动管理。
 
 ## PRO 控制页与后台组件

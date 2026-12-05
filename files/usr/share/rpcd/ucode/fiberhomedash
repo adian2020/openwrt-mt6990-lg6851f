@@ -308,30 +308,39 @@ function band_of(arfcn, rat) {
 }
 
 /*
- * AT+ECELL: <count>, then <count> groups of 15 CSV fields:
+ * AT+ECELL: <count>, followed by cell records with EARFCN/NR-ARFCN last:
  *   0 rat (11 = NR)   3 mcc   4 mnc   5 pci   6 rsrp idx
- *   7 rsrq idx       11 sinr idx      14 arfcn
+ *   7 rsrq idx       11 sinr idx
+ * Some modem variants add one field before the serving EARFCN, or
+ * one before each EARFCN. LTE leg measurements may carry the EN-DC code 13.
  */
 function parse_ecell(text) {
 	let raw = atfind(text, '+ECELL:');
 	if (!raw) return null;
 	let fields = csvsplit(raw);
 	let count = intval(fields[0]);
-	if (count == null || count < 1 || count > 64 || length(fields) != 1 + count * 15) return null;
+	if (count == null || count < 1 || count > 64) return null;
 	fields = slice(fields, 1);
-	let cells = [];
-	for (let i = 0; i < count && length(fields) >= (i + 1) * 15; i++) {
-		let e = slice(fields, i * 15, i * 15 + 15);
-		let rat = intval(e[0]), arfcn = intval(e[14]), pci = intval(e[5]);
-		if ((rat != 7 && rat != 11) || arfcn == null || pci == null || pci < 0 ||
+	let width = length(fields) == count * 16 ? 16 : 15;
+	let first_extra = width == 15 && length(fields) == count * 15 + 1 ? 1 : 0;
+	if (length(fields) != count * width + first_extra) return null;
+	let cells = [], offset = 0;
+	for (let i = 0; i < count; i++) {
+		let end = offset + width + (i == 0 ? first_extra : 0);
+		let e = slice(fields, offset, end);
+		offset = end;
+		let rat = intval(e[0]), arfcn = intval(e[length(e) - 1]), pci = intval(e[5]);
+		if ((rat != 7 && rat != 11 && rat != 13) || arfcn == null || pci == null || pci < 0 ||
 		    (rat == 11 ? (arfcn <= 0 || arfcn > 3279165 || pci > 1007) :
 		                 (arfcn < 0 || arfcn > 262143 || pci > 503)))
 			continue;
+		let band = band_of(arfcn, rat == 13 ? 7 : rat);
+		if (rat == 13 && band == null) continue;
 		let mcc = intval(e[3]), mnc = intval(e[4]);
 		push(cells, {
 			serving: i == 0,
 			rat: rat == 11 ? 'nr' : 'lte',
-			band: band_of(arfcn, rat),
+			band: band,
 			arfcn: arfcn,
 			pci: pci,
 			plmn: (mcc != null && mnc != null) ? sprintf('%d%02d', mcc, mnc) : null,
@@ -341,6 +350,34 @@ function parse_ecell(text) {
 		});
 	}
 	return cells[0]?.serving ? cells : null;
+}
+
+function read_lte_neighbors(measured) {
+	let serving = measured?.[0];
+	if (serving?.rat != 'lte' || length(filter(measured, row => !row.serving && row.rat == 'lte')) ||
+	    access(CONTROL_ACTIVE)) return [];
+	let lines = map(split(atrun('AT+QENG="neighbourcell"'), '\n'), line => trim(line));
+	if (index(lines, 'OK') < 0) return [];
+	let rows = [], seen = {};
+	for (let line in lines) {
+		if (index(line, '+QENG:') != 0) continue;
+		let fields = csvsplit(substr(line, 6));
+		if (length(fields) < 8 || fields[1] != 'LTE' ||
+		    index(['neighbourcell intra', 'neighbourcell inter'], fields[0]) < 0) continue;
+		let arfcn = intval(fields[2]), pci = intval(fields[3]);
+		if (arfcn == null || arfcn < 0 || arfcn > 262143 || pci == null || pci < 0 || pci > 503 ||
+		    (arfcn == serving.arfcn && pci == serving.pci)) continue;
+		let id = arfcn + ':' + pci;
+		if (seen[id]) continue;
+		seen[id] = true;
+		// QENG gives RSRP/RSRQ directly, with a separate LTE SINR index.
+		let rsrp = num(fields[5]), rsrq = num(fields[4]), sinr = intval(fields[7]);
+		push(rows, { serving: false, rat: 'lte', band: band_of(arfcn, 7), arfcn, pci,
+			rsrp: rsrp != null && rsrp >= -160 && rsrp <= -30 ? rsrp : null,
+			rsrq: rsrq != null && rsrq >= -40 && rsrq <= 0 ? rsrq : null,
+			sinr: sinr != null && sinr >= 0 && sinr <= 25 ? 2 * sinr - 20 : null });
+	}
+	return rows;
 }
 
 function recent_cell(ts, now) {
@@ -711,6 +748,12 @@ function collect_inner(fast,ca_reserved) {
  remember_ecell(out,measured,time());
  if(scope!=cell_context().scope)return;
  storejson(CACHE, CACHE_NEW, out);
+ let neighbors=fresh_radio.family=='nr'?[]:read_lte_neighbors(measured);
+ if(length(neighbors)){
+  if(scope!=cell_context().scope)return;
+  remember_ecell(out,[...measured,...neighbors],time());
+  storejson(CACHE,CACHE_NEW,out);
+ }
  // A cold/temporarily busy modem gets a short bounded retry, not a full
  // expensive identity sweep followed by a 60-second empty-list wait.
  if (!length(out.ecell ?? [])) return;

@@ -153,16 +153,17 @@ printf 'qdisc %s %s root unlimited besteffort triple-isolate nonat nowash no-ack
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertTrue((self.root / "queue").read_text().startswith(f"qdisc {kind} {handle} root "))
 
-    def test_image_defaults_share_one_ssid_and_use_eht80_on_5_ghz(self):
+    def test_image_defaults_share_wpa2_credentials_and_use_eht80_on_5_ghz(self):
         source = subprocess.check_output([
             "git", "-C", str(self.pro_repo), "show", f"{BUILD.PRO_BUILD_REVISION}:files/etc/config/wireless",
         ])
         config = self.write("etc/config/wireless", source)
-        BUILD.set_open_wireless_defaults(config)
+        BUILD.set_wireless_defaults(config)
         actual = config.read_text()
         self.assertEqual(actual.count("option ssid 'LG6851F-Pro'\n"), 2)
-        self.assertEqual(actual.count("option encryption 'none'\n"), 2)
-        self.assertNotIn("option key ", actual)
+        self.assertEqual(actual.count("option encryption 'psk2'\n"), 2)
+        self.assertEqual(actual.count("option key '123456789000'\n"), 2)
+        self.assertNotIn("PUBLIC-FIRSTBOOT", actual)
         radio = actual.split("config wifi-device 'radio1'\n", 1)[1].split("config wifi-iface", 1)[0]
         self.assertIn("option band '5g'\n", radio)
         self.assertIn("option channel '44'\n", radio)
