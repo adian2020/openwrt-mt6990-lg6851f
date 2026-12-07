@@ -22,7 +22,6 @@ function saveRateCache(sample,rate,cpu){try{sessionStorage.setItem(rateCacheKey,
 
 const address=rows=>(rows||[]).map(r=>r.address+'/'+r.mask).join(' · ');
 const text=v=>v==null||v===''?'未获取':String(v);
-const radioRead=rpc.declare({object:'luci.modem5g',method:'request_radio_details',nobatch:true,expect:{'':{}}});
 const realtime=rpc.declare({object:'fiberhomedash',method:'realtime',nobatch:true,expect:{'':{}}});
 function nrModulation(mcs){
  if(mcs==null||!Number.isInteger(Number(mcs))||Number(mcs)<0)return '--';
@@ -197,7 +196,6 @@ return view.extend({
     <button class="mud-btn" id="mud-btn-wifi">Wi-Fi 热点</button>
     <button class="mud-btn warn" id="mud-btn-modem">重启调制解调器</button>
     <button class="mud-btn warn" id="mud-btn-reboot">重启</button>
-    <button class="mud-btn" id="mud-btn-radio-read">读取无线参数</button>
   </div>
   <div class="mud-note mud-progress" id="mud-slow-progress" role="status"></div>
 </div>
@@ -342,8 +340,7 @@ return view.extend({
   this.q('clist').replaceChildren(...clients.map(c=>{const l=leases.find(l=>l.mac?.toLowerCase()===c.mac?.toLowerCase());return client((l?.hostname&&l.hostname!=='*'?l.hostname:l?.address)||c.mac,[l?.address,c.mac,C.value(c.signal,' dBm'),'↑'+C.value(c.rx_kbit==null?null:(c.rx_kbit/1000).toFixed(1),' Mbps'),'↓'+C.value(c.tx_kbit==null?null:(c.tx_kbit/1000).toFixed(1),' Mbps')].filter(Boolean).join(' · '));}));
   this.q('leases').replaceChildren(...leases.map(l=>client((l.hostname&&l.hostname!=='*'?l.hostname:l.address),[l.address,l.mac,l.expires==null?'剩余时间未获取':l.expires===0?'永久':C.elapsed(Math.max(0,l.expires-Date.now()/1000))].join(' · '))));
   const requestAge=Date.now()/1000-data.radio_request?.updated,readExpired=data.radio_request?.status==='reading' && !(requestAge>=0 && requestAge<130);
-  this.q('btn-radio-read').disabled=data.radio_request?.status==='reading' && !readExpired;
-  this.q('slow-progress').textContent=(readExpired?'后台读取未完成，请重新读取':data.radio_request?.message) || (data.initializing?'后台正在采集状态':data.collector_stale?'后台采集暂未更新，当前显示缓存数据':'');
+  this.q('slow-progress').textContent=(readExpired?'后台读取未完成':data.radio_request?.message) || (data.initializing?'后台正在采集状态':data.collector_stale?'后台采集暂未更新，当前显示缓存数据':'');
   this.q('btn-modem').disabled=data.modem_restart==='running';
   if(data.modem_restart==='failed')this.q('slow-progress').textContent='模组协议栈重启失败，请查看模组重启日志';
   if(data.radio_details?.stale || data.cells?.stale)this.q('slow-progress').textContent+=' · 显示上次有效数据，后台继续更新';
@@ -365,7 +362,6 @@ return view.extend({
   confirm(this.q('btn-wifi'),'切换 Wi-Fi 热点','关闭后无线客户端会断开，需重新连接才能管理设备。',()=>action((this.data.wireless||[]).some(w=>w.up)?'wifi_off':'wifi_on'));
   confirm(this.q('btn-reboot'),'重启设备','所有连接会断开，请等待设备重新启动。',()=>action('reboot'));
   confirm(this.q('btn-modem'),'重启调制解调器','将重新启动模组无线协议栈并重建蜂窝连接，期间蜂窝网络会中断。WiFi保持开启。',()=>action('modem_restart'));
-  this.q('btn-radio-read').onclick=async()=>{try{const r=await radioRead();if(r.code)throw Error(r.error);M.toast(r.output);}catch(e){M.toast(e.message,{type:'error'});}};
   this.q('reveal').onclick=async()=>{if(this.identityBusy)return;this.identityBusy=true;
    try{const reveal=!this.identShown;this.identity=await C.getIdentity(reveal);this.identShown=reveal;this.q('reveal').textContent=reveal?'隐藏卡号信息':'显示卡号信息';this.paintIdentity();}catch(e){M.toast(e.message,{type:'error'});}finally{this.identityBusy=false;}
   };

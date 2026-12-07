@@ -69,7 +69,7 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
    const cellRows=page.locator('#fhd-neigh');
    assert.equal(await currentCells.locator('h3').textContent(),'当前小区');
    assert.equal(await currentCells.locator('button').count(),0);
-   assert.equal(await page.locator('#mud-btn-radio-read').count(),1);
+   assert.equal(await page.getByRole('button',{name:'读取无线参数',exact:true}).count(),0);
    assert.deepEqual(await currentCells.locator('th').allTextContents(),['制式/频段','PCI','频点','RSRP','RSRQ','SINR']);
    assert.equal(await cellRows.innerHTML(),await page.evaluate(()=>originalRows(stock.cell)));
    assert.deepEqual(await cellRows.locator('tr').first().locator('td').allTextContents(),['NR n78 ★','17','633984','-91.5','-10.0','19.5']);
