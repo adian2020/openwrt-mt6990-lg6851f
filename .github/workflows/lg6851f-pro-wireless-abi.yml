@@ -293,6 +293,7 @@ jobs:
           unsquashfs -cat "$rootfs" lib/modules/6.18.44/hwnat.ko > "$RUNNER_TEMP/pro-image-hwnat.ko"
           readelf -p .modinfo "$RUNNER_TEMP/pro-image-hwnat.ko" | grep 'parmtype=cpu_wifi_accel:bool' >/dev/null
           for runtime in lib/functions/lg6851f-modem-guard.sh etc/uci-defaults/99-lg6851f-web-defaults \
+                         etc/uci-defaults/96-lg6851f-tailscale-firewall \
                          usr/share/rpcd/ucode/luci.lg6851fslots \
                          usr/share/ucode/luci/template/themes/aurora/header.ut \
                          usr/share/ucode/lg6851f/cellular-engine.uc \

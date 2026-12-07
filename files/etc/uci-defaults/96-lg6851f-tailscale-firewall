@@ -1,0 +1,76 @@
+#!/bin/sh
+
+# Preconfigure the LuCI Tailscale interface, zone, and forwarding rules before
+# netifd and firewall4 start. Tailnet login and route advertisement are separate.
+[ -x /usr/sbin/tailscale ] || exit 0
+
+# Keep incomplete changes out of the boot script's final global UCI commit.
+staging="$(mktemp -d /tmp/lg6851f-tailscale-uci.XXXXXX)" || exit 1
+trap 'rm "$staging/network" "$staging/firewall" 2>/dev/null; rmdir "$staging"' EXIT
+ts_uci() { uci -q -t "$staging" "$@"; }
+
+section_type="$(ts_uci get network.tailscale || :)"
+device="$(ts_uci get network.tailscale.device || :)"
+# A reused name may refer to a different interface in a saved configuration.
+case "$section_type:$device" in
+	:|interface:|interface:tailscale0) ;;
+	*) exit 0 ;;
+esac
+
+if [ -z "$section_type" ]; then
+	ts_uci set network.tailscale=interface || exit 1
+	ts_uci set network.tailscale.proto=none || exit 1
+fi
+if [ -z "$device" ]; then
+	ts_uci set network.tailscale.device=tailscale0 || exit 1
+fi
+
+zone=
+index=0
+while ts_uci get "firewall.@zone[$index]" >/dev/null; do
+	section="@zone[$index]"
+	if [ "$(ts_uci get "firewall.$section.name" || :)" = tailscale ]; then
+		zone="$section"
+		break
+	fi
+	index=$((index + 1))
+done
+
+changed=0
+if [ -z "$zone" ]; then
+	zone="$(ts_uci add firewall zone)" || exit 1
+	ts_uci set "firewall.$zone.name=tailscale" || exit 1
+	ts_uci set "firewall.$zone.input=ACCEPT" || exit 1
+	ts_uci set "firewall.$zone.output=ACCEPT" || exit 1
+	ts_uci set "firewall.$zone.forward=ACCEPT" || exit 1
+	ts_uci set "firewall.$zone.masq=1" || exit 1
+	ts_uci set "firewall.$zone.mtu_fix=1" || exit 1
+	changed=1
+fi
+case " $(ts_uci get "firewall.$zone.network" || :) " in
+	*' tailscale '*) ;;
+	*) ts_uci add_list "firewall.$zone.network=tailscale" || exit 1; changed=1 ;;
+esac
+
+ensure_forwarding() {
+	local source="$1" destination="$2" index=0 section
+	while ts_uci get "firewall.@forwarding[$index]" >/dev/null; do
+		section="@forwarding[$index]"
+		if [ "$(ts_uci get "firewall.$section.src" || :)" = "$source" ] &&
+		   [ "$(ts_uci get "firewall.$section.dest" || :)" = "$destination" ]; then
+			return 0
+		fi
+		index=$((index + 1))
+	done
+	section="$(ts_uci add firewall forwarding)" || return 1
+	ts_uci set "firewall.$section.src=$source" || return 1
+	ts_uci set "firewall.$section.dest=$destination" || return 1
+	changed=1
+}
+
+ensure_forwarding lan tailscale || exit 1
+ensure_forwarding tailscale lan || exit 1
+ensure_forwarding tailscale wan || exit 1
+[ -n "$device" ] || ts_uci commit network || exit 1
+[ "$changed" = 0 ] || ts_uci commit firewall || exit 1
+exit 0
