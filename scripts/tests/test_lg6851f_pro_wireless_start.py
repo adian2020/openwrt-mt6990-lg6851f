@@ -153,7 +153,7 @@ printf 'qdisc %s %s root unlimited besteffort triple-isolate nonat nowash no-ack
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertTrue((self.root / "queue").read_text().startswith(f"qdisc {kind} {handle} root "))
 
-    def test_image_defaults_share_wpa2_credentials_and_use_eht80_on_5_ghz(self):
+    def test_image_defaults_share_wpa2_credentials_and_use_eht160_on_5_ghz(self):
         source = subprocess.check_output([
             "git", "-C", str(self.pro_repo), "show", f"{BUILD.PRO_BUILD_REVISION}:files/etc/config/wireless",
         ])
@@ -167,7 +167,41 @@ printf 'qdisc %s %s root unlimited besteffort triple-isolate nonat nowash no-ack
         radio = actual.split("config wifi-device 'radio1'\n", 1)[1].split("config wifi-iface", 1)[0]
         self.assertIn("option band '5g'\n", radio)
         self.assertIn("option channel '44'\n", radio)
-        self.assertIn("option htmode 'EHT80'\n", radio)
+        self.assertIn("option htmode 'EHT160'\n", radio)
+        radio_2g = actual.split("config wifi-device 'radio0'\n", 1)[1].split("config wifi-iface", 1)[0]
+        self.assertIn("option htmode 'EHT40'\n", radio_2g)
+
+    def test_legacy_ssid_migration_preserves_configured_5_ghz_width(self):
+        self.mock("uci", """if [ "$1" = -q ]; then shift; fi
+case "$1:$2" in
+get:wireless.radio0.band) echo 2g ;;
+get:wireless.radio1.band) echo 5g ;;
+get:wireless.radio[01].type) echo vendor618 ;;
+get:wireless.radio1.htmode) echo "$SAVED_WIDTH" ;;
+get:wireless.radio1.channel) echo 44 ;;
+get:wireless.default_radio[01]) echo wifi-iface ;;
+get:wireless.default_radio0.device) echo radio0 ;;
+get:wireless.default_radio1.device) echo radio1 ;;
+get:wireless.default_radio[01].mode) echo ap ;;
+get:wireless.default_radio[01].network) echo lan ;;
+get:wireless.default_radio[01].encryption) echo none ;;
+get:wireless.default_radio0.ssid) echo LG6851F-Pro-2G ;;
+get:wireless.default_radio1.ssid) echo LG6851F-Pro-5G ;;
+set:*) printf '%s\\n' "$2" >> "$TEST_ROOT/changes" ;;
+show:wireless|changes:wireless|commit:wireless) : ;;
+*) exit 1 ;;
+esac""")
+        source = (ROOT / "package/lg6851f/pro-material/prepare-vendor-wireless.sh").read_text()
+        changes = self.root / "changes"
+        for width in ("EHT80", "EHT160"):
+            with self.subTest(width=width):
+                changes.write_text("")
+                result = self.run_shell(source, SAVED_WIDTH=width)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(changes.read_text().splitlines(), [
+                    "wireless.default_radio0.ssid=LG6851F-Pro",
+                    "wireless.default_radio1.ssid=LG6851F-Pro",
+                ])
 
     def test_pro_control_overlay_preserves_explicit_uplink_bindings(self):
         paths = (*BUILD.PRO_CONTROL_RUNTIME, BUILD.STATUS_MENU, BUILD.STATUS_ACL)

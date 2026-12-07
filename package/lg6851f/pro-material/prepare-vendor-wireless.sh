@@ -39,16 +39,11 @@ old_default_ssid() {
 		[ "$(uci -q get "$section.encryption" || :)" = none ] &&
 		[ -z "$(uci -q get "$section.key" || :)" ] || return 1
 	ssid="$(uci -q get "$section.ssid" || :)"
-	case "$ssid" in OpenWrt|"$previous") printf '%s\n' "$ssid";; *) return 1;; esac
+	case "$ssid" in OpenWrt|"$previous") return 0;; *) return 1;; esac
 }
 
-if ssid0="$(old_default_ssid radio0 LG6851F-Pro-2G)" &&
-	ssid1="$(old_default_ssid radio1 LG6851F-Pro-5G)"; then
-	if [ "$ssid0:$ssid1" = LG6851F-Pro-2G:LG6851F-Pro-5G ] &&
-		[ "$(uci -q get wireless.radio1.channel || :)" = 44 ] &&
-		[ "$(uci -q get wireless.radio1.htmode || :)" = EHT160 ]; then
-		uci set wireless.radio1.htmode=EHT80
-	fi
+if old_default_ssid radio0 LG6851F-Pro-2G &&
+	old_default_ssid radio1 LG6851F-Pro-5G; then
 	uci set wireless.default_radio0.ssid=LG6851F-Pro
 	uci set wireless.default_radio1.ssid=LG6851F-Pro
 fi

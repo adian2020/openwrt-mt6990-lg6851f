@@ -341,9 +341,10 @@ def set_wireless_defaults(path):
         if config.count(original) != count:
             raise ValueError("固定 Pro 的两组无线默认配置与预期不符")
         config = config.replace(original, replacement)
-    if config.count("\toption htmode 'EHT80'\n") != 1:
+    donor_5g_width = "\toption htmode 'EHT80'\n"
+    if config.count(donor_5g_width) != 1:
         raise ValueError('固定 Pro 的 5 GHz 默认带宽与预期不符')
-    path.write_text(config)
+    path.write_text(config.replace(donor_5g_width, "\toption htmode 'EHT160'\n"))
 
 
 def add_wifi_rate_generation(path):
