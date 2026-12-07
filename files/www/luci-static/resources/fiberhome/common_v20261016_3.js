@@ -433,9 +433,14 @@ function neighborRows(c) {
 		if ((a.rat == 'nr') != (b.rat == 'nr')) return a.rat == 'nr' ? -1 : 1;
 		return (b.rsrp || -999) - (a.rsrp || -999);
 	});
-	if (!nb.length)
+	return currentCellRows(nb);
+}
+
+// The dashboard keeps the backend's active-carrier order and marks only the serving cell.
+function currentCellRows(rows) {
+	if (!rows.length)
 		return '<tr><td colspan="6" style="color:var(--fhd-muted,var(--fhd-muted,#777))">' + esc('暂无服务小区测量数据') + '</td></tr>';
-	return nb.map(function(n) {
+	return rows.map(function(n) {
 		var level = qLevel(n.rsrp, n.rsrq, n.sinr);
 		return '<tr><td>' + (n.rat == 'nr' ? 'NR n' + esc(n.band) : 'LTE B' + esc(n.band)) +
 			(n.serving ? ' ★' : '') + '</td>' +
@@ -675,7 +680,7 @@ return baseclass.extend({
 	callLangGet: callLangGet, callLangSet: callLangSet,
 	carrierName: carrierName, qLevel: qLevel, qLevelLabel: qLevelLabel, qLabel: qLabel, qCol: qCol, qScore: qScore,
 	esc: esc, fmtBytes: fmtBytes, fmtRate: fmtRate, fmtUptime: fmtUptime, PLMN_CN: PLMN_CN,
-	injectCss: injectCss, html: html, v: v, set: set, spark: spark, neighborRows: neighborRows,
+	injectCss: injectCss, html: html, v: v, set: set, spark: spark, neighborRows: neighborRows, currentCellRows: currentCellRows,
 	errText: errText, toast: toast, busy: busy, confirmBox: confirmBox, alertBox: alertBox, choiceBox: choiceBox,
 	notify: notify, watchSms: watchSms
 });

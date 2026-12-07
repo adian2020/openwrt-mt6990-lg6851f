@@ -7,6 +7,8 @@
 'require modem5g.mu_v1 as M';
 'require pwmfan.visual_v1 as F';
 'require lg6851f.cells_v20261021_27 as stockCells';
+'require fiberhome.common_v20261016_3 as stockDashboard';
+'require lg6851f.theme_v20261015_1 as stockTheme';
 // 布局取自 MU300（MIT），数据与控制只接 MT6990 既有接口。
 const rateCacheKey='lg6851f-dashboard-rates-v1';
 function validSample(sample){return !!sample?.device&&!!sample?.boot_id&&['at','rx','tx'].every(key=>Number.isFinite(sample[key])&&sample[key]>=0);}
@@ -43,7 +45,7 @@ return view.extend({
  },
 
  render({data,current,rate,cpu,cached,fan,stock}){
-  M.injectCss();this.root=document.createElement('div');this.root.className='mud mud-dashboard-fan';
+  M.injectCss();stockDashboard.injectCss();this.root=document.createElement('div');this.root.className='mud mud-dashboard-fan';
   this.root.innerHTML=`
 <style>
 .mud-dashboard-fan .mud-frequency{display:grid;grid-template-columns:auto minmax(20px,1fr) auto;align-items:center;gap:8px;margin:8px 0;font-size:12px}
@@ -195,20 +197,24 @@ return view.extend({
     <button class="mud-btn" id="mud-btn-wifi">Wi-Fi 热点</button>
     <button class="mud-btn warn" id="mud-btn-modem">重启调制解调器</button>
     <button class="mud-btn warn" id="mud-btn-reboot">重启</button>
+    <button class="mud-btn" id="mud-btn-radio-read">读取无线参数</button>
   </div>
-</div>
-<div class="mud-sec">
-  <h3>当前小区</h3>
-  <button class="mud-btn" id="mud-btn-radio-read">读取无线参数</button>
   <div class="mud-note mud-progress" id="mud-slow-progress" role="status"></div>
-  <div class="mud-scroll">
-  <table class="mud-table"><thead><tr><th>制式/频段</th><th>PCI</th><th>频点</th><th>RSRP</th><th>RSRQ</th><th>SINR</th></tr></thead>
-  <tbody id="mud-neigh"><tr><td colspan="6" style="color:var(--text-muted,var(--text-light,#777))">--</td></tr></tbody></table>
+</div>
+<div class="mud-sec fhd fhd-dashboard fhd-current-cells">
+  <div class="fhd-sec">
+    <h3>当前小区</h3>
+    <div class="fhd-scroll">
+      <table class="fhd-table"><thead><tr><th>制式/频段</th><th>PCI</th><th>频点</th><th>RSRP</th><th>RSRQ</th><th>SINR</th></tr></thead>
+      <tbody id="fhd-neigh"><tr><td colspan="6" style="color:var(--fhd-muted,var(--fhd-muted,#777))">--</td></tr></tbody></table>
+    </div>
   </div>
 </div>
 
 </div><!-- /mud-body -->`;
   this.previous=current;this.history={rx:[],tx:[]};this.disposed=false;this.identShown=false;
+  this.cellTable=this.root.querySelector('#fhd-neigh');
+  this.detachCellTheme=stockTheme.attach(this.root.querySelector('.fhd-current-cells'));
   this.root.querySelector('.mud-hero-meta').append(E('span',{'class':'mud-chip',title:'单 SIM，使用 modem5g 数据接口'},'当前 SIM'));
   this.fanVisual=F.create();this.q('fan-visual').append(this.fanVisual);this.paintFan(fan);
   this.stock=stock;this.paintFrequency(stock?.cpu);
@@ -216,7 +222,7 @@ return view.extend({
   this.refreshTask=()=>this.refresh();this.sampleTask=()=>this.sample();this.fanTask=()=>this.refreshFan();
   poll.add(this.refreshTask,10);poll.add(this.sampleTask,2);poll.add(this.fanTask,2);return this.root;
  },
- unload(){this.disposed=true;poll.remove(this.refreshTask);poll.remove(this.sampleTask);poll.remove(this.fanTask);},
+ unload(){this.disposed=true;this.detachCellTheme?.();poll.remove(this.refreshTask);poll.remove(this.sampleTask);poll.remove(this.fanTask);},
  paintFan(data){this.set('fan-name',F.update(this.fanVisual,data).name);},
  async refreshFan(){
   if(this.fanBusy||this.disposed)return;this.fanBusy=true;
@@ -291,12 +297,11 @@ return view.extend({
   this.set('qci',qos?.qci??'--');
   this.q('qci').title=qos?.cid!=null?'CID '+qos.cid+' · '+(qos.apn||''):'当前数据承载没有返回可确认的 QoS 等级';
   this.set('reg',cell?.health?.registered?'已注册':cell?'未注册':'--');
-  const db=v=>Number.isFinite(v)?v.toFixed(1):'--';
-  this.q('neigh').replaceChildren(...(current.length?current.map(row=>E('tr',{},[
-   ...[bandLabel(row)+(row.serving?' ★':''),row.pci??'--',row.arfcn??'--'].map(v=>E('td',{},String(v))),
-   E('td',{style:'color:'+M.qCol(M.qLabel(row.rsrp,row.rsrq,row.sinr))},db(row.rsrp)),
-   E('td',{},db(row.rsrq)),E('td',{},db(row.sinr))
-  ])):[E('tr',{},E('td',{colspan:6},'暂无服务小区测量数据'))]));
+  const markup=stockDashboard.currentCellRows(current);
+  if(this.cellTable._fhdHtml!==markup){
+   this.cellTable.innerHTML=markup;
+   this.cellTable._fhdHtml=markup;
+  }
  },
  paint(data){
   const systemCpu=C.cpu(this.systemTicks,data.cpu_ticks);this.systemTicks=data.cpu_ticks;

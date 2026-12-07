@@ -631,6 +631,7 @@ def stage_image(args, sources, environment):
                "usr/share/rpcd/ucode/fiberhomedash",
                "www/luci-static/resources/view/modem5g/status_cells_ca_v20261021_27.js",
                "www/luci-static/resources/view/fiberhome/home_stable_v20261026_71.js",
+               "www/luci-static/resources/fiberhome/common_v20261016_3.js",
                "www/luci-static/resources/lg6851f/dashboard_cache_v20261022_44.js",
                "www/luci-static/resources/lg6851f/cells_v20261021_27.js",
                "etc/apk/repositories.d/firmware.list",

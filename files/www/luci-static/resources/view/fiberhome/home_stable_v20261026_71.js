@@ -10,7 +10,7 @@
 // View-local DOM access works on the detached tree before its first paint.
 // Never mutate the shared module used by other LuCI pages.
 var paintRoot=null,displayCache=null,M=Object.create(common);
-M.neighborRows=function(c){var rows=cells.current(c);return rows.length?rows.map(function(r){var html=common.neighborRows({neigh:[Object.assign({},r,{serving:true})]});return r.serving?html:html.replace(' ★','');}).join(''):common.neighborRows({neigh:[]});};
+M.neighborRows=function(c){return common.currentCellRows(cells.current(c));};
 M.v=function(id){return paintRoot?paintRoot.querySelector('#fhd-'+id):null;};
 M.html=function(id,markup){var e=M.v(id);if(!e||(displayCache&&!displayCache.allowed(id,markup)))return;if(e._fhdHtml!==markup){e.innerHTML=markup;e._fhdHtml=markup;}if(displayCache)displayCache.remember(id);};
 M.set=function(id,text,color){var e=M.v(id);if(!e||(displayCache&&!displayCache.allowed(id,text)))return;var value=text==null||text===''?'--':String(text);
