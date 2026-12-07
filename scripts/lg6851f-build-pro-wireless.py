@@ -597,6 +597,7 @@ def stage_image(args, sources, environment):
     preferences = "etc/uci-defaults/97-lg6851f-pro-preferences"
     managed = (*IMAGE_RUNTIME, *PRO_CONTROL_RUNTIME, NETWORK_MENU, STATUS_MENU,
                STATUS_ACL, SCAN_RESULTS, preferences, UPGRADE_EXCLUDES,
+               "etc/uci-defaults/97-lg6851f-owner-ssh", "usr/share/lg6851f/owner-ssh-enrollment",
                "usr/sbin/lg6851f-prepare-vendor-wireless", "etc/init.d/lg6851f-vendor618-prepare",
                "etc/uci-defaults/99-lg6851f-fair-qos-enable",
                "etc/uci-defaults/99-lg6851f-vendor-auto-qos", "etc/hotplug.d/iface/90-lg6851f-auto-qos-wan",
