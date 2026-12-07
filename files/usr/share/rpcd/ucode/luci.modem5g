@@ -259,7 +259,6 @@ function dashboard_state() {
  frame.modem_restart=trim(readfile('/tmp/lg6851f-modem-restart.state')||'');
  frame.boot_confirmation=dashboard.boot_confirmation();
  frame.collector_age=age;frame.collector_stale=age==null||age<0||age>60;
- try {frame.traffic=json(readfile('/var/run/lg6851f-traffic/view.json')||'null');}catch(e){frame.traffic=null;}
  try {frame.radio_request=json(readfile('/tmp/lg6851f-radio-request.json')||'null');}catch(e){}
  if(frame.radio_request?.boot_id!=boot)frame.radio_request=null;
  return frame;
@@ -305,7 +304,9 @@ const methods = {
 		}
 		return {code:95,error:'尚无已验证的对应接口'};
 	}},
-	traffic_get: {call:function(){return traffic_call('get');}},
+	traffic_get: {args:{summary_only:false},call:function(req){
+		return traffic_call('get',{summary_only:req.args?.summary_only === true});
+	}},
 	traffic_set: {args:{payload:''},call:function(req){return traffic_call('set',req.args);}},
 	traffic_clear: {args:{confirm:false},call:function(req){return traffic_call('clear',req.args);}},
 	request_radio_details: {call:function(){

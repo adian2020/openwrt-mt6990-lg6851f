@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 'use strict';
 import {readfile,open,rename,unlink,mkdir,chmod,glob,popen} from 'fs';
-import {cursor} from 'uci';
 import * as C from './cellular-core.uc';
 
 const DATA='/etc/lg6851f-cellular';
-const RAM='/tmp/lg6851fcell-traffic.json';
-const DISK=DATA+'/traffic.json';
 const POOL=DATA+'/sms.json';
 const JOBS='/tmp/lg6851fcell-jobs';
 const SMS_STATUS='/tmp/lg6851fcell-sms-status.json';
@@ -39,105 +36,6 @@ function capture(argv,seconds) {
 }
 function at(command) {return capture(['/usr/bin/modem5g-at',command],18);}
 function at_ok(result) {return result.code==0 && !!match(result.output,/(^|\n)OK\s*(\n|$)/) && !match(result.output,/(\+CMS ERROR|\+CME ERROR|\nERROR)/);}
-function today(now) {
- if(now<1735689600)return null;
- let t=localtime(now);return sprintf('%04d-%02d-%02d',t.year,t.mon,t.mday);
-}
-function settings() {
- let u=cursor();return {cycle_day:max(1,min(31,C.number(u.get('lg6851f_cellular','main','cycle_day'),1))),
- cap_bytes:max(0,C.number(u.get('lg6851f_cellular','main','cap_bytes'),0)),
- warn_percent:max(1,min(100,C.number(u.get('lg6851f_cellular','main','warn_percent'),90))),
- cut_enabled:u.get('lg6851f_cellular','main','cut_enabled')=='1'};
-}
-function traffic_db() {let ram=read_json(RAM,null);return ram ?? read_json(DISK,C.traffic_new(time()));}
-function traffic_snapshot() {
- let now=time(),state=capture(['/bin/ubus','-S','call','network.interface.modem5g','status'],4),wan={};
- try{wan=json(state.output);}catch(e){}
- let name=wan.l3_device??wan.device;
- let result={valid:false,now:now,date:today(now),boot:trim(readfile('/proc/sys/kernel/random/boot_id')??''),device:name,rx:0,tx:0};
- if(!match(name??'',/^ccmni[0-9]+$/))return result;
- // One read only: individual ccmni sysfs byte counters each issue their own
- // slow modem query. Hardware-accelerated traffic must use CCMNI, not LAN.
- let cache={},entry=null;
- try{cache=read_json('/tmp/fiberhomedash.live.json',{});}catch(e){}
- entry=C.cached_counters(cache,name,now);
- if(entry){result.rx=C.number(entry.rx,0);result.tx=C.number(entry.tx,0);result.valid=true;}
- else for(let line in split(readfile('/proc/net/dev')??'','\n')) {
-  let m=match(line,/^\s*([^:]+):\s*(.*)$/);if(!m || trim(m[1])!=name)continue;
-  let fields=split(trim(m[2]),/\s+/);if(length(fields)<9)continue;
-  result.rx=C.number(fields[0],0);result.tx=C.number(fields[8],0);result.valid=true;
- }
- result.ifindex=trim(readfile('/sys/class/net/'+name+'/ifindex')??'');
- return result;
-}
-export function traffic_get() {
- let db=traffic_db(),now=time(),date=today(now)??db.last_day;
- if(!date)return {ok:1,clock_valid:false,initializing:true,cycle:null,error:'系统时间尚未同步，流量增量暂存，时间恢复后自动展示。'};
- let out=C.traffic_summary(db,date,settings());out.clock_valid=!!today(now);out.updated=db.updated??0;
- out.settings=settings();out.available=!!db.available;out.checkpoint=db.checkpoint??0;
- out.collector=read_json('/tmp/lg6851fcell-traffic-health.json',{ok:0,error:'流量采集服务尚未启动'});
- out.collector.age=out.collector.updated?max(0,time()-out.collector.updated):null;
- return out;
-}
-function enforce_cap(db,date,config) {
- if(!date)return;
- // No cap and no previously enforced cutoff: no history work is needed.
- if(config.cap_bytes<=0 && !db.cut_cycle)return;
- let summary=C.traffic_current(db,date,config),cycle=summary.cycle.start;
- // Only restore data that this feature itself disabled; never undo a manual
- // user disconnect, and never repeatedly toggle the modem at the cap.
- if(db.cut_cycle && (db.cut_cycle!=cycle || !config.cut_enabled || summary.cap.level!='over')) {
-  let r=capture(['/sbin/ifup','modem5g'],5);if(r.code==0){db.cut_cycle=null;db.dirty=true;}
- }
- if(config.cut_enabled && summary.cap.level=='over' && !db.cut_cycle) {
-  let r=capture(['/sbin/ifdown','modem5g'],5);if(r.code==0){db.cut_cycle=cycle;db.dirty=true;}
- }
- let warning=summary.cap.level=='warn'||summary.cap.level=='over'?cycle+':'+summary.cap.level:null;
- if(warning && db.notified!=warning) {
-  capture(['/usr/bin/logger','-t','lg6851f-traffic','Cellular data usage '+summary.cap.level+': '+summary.cycle.used+' / '+summary.cap.bytes],3);
-  db.notified=warning;db.dirty=true;
- }
-}
-export function traffic_tick(flush) {
- return with_lock('traffic',function(){
-  let db=traffic_db(),sample=traffic_snapshot();
-  C.traffic_sample(db,sample);db.available=sample.valid;db.updated=sample.now;
-  enforce_cap(db,sample.date,settings());
- let changed=db.dirty || db.pending.rx>0 || db.pending.tx>0;
-  let mono=clock(true)[0];
-  if(flush || db.checkpoint_boot!=sample.boot || mono-C.number(db.checkpoint_mono,0)>=1800) {
-   if(changed || db.checkpoint_boot!=sample.boot || flush){
-    db.checkpoint=sample.now;db.checkpoint_boot=sample.boot;db.checkpoint_mono=mono;
-    db.dirty=false;atomic(DISK,db);
-   }
-  }
-  atomic(RAM,db);return {ok:1};
- },flush);
-}
-export function traffic_set(op,value) {
- return with_lock('traffic',function(){
-  let db=traffic_db(),config=settings(),u=cursor(),now=time(),date=today(now)??db.last_day;
-  if(!date)return {ok:0,error:'系统时间尚未同步，请稍后设置'};
-  let n=C.number(value,-1);
-  if(op=='reset') {
-   let baseline=db.baseline,baselines=db.baselines,cut=db.cut_cycle;
-   db=C.traffic_new(now);db.baseline=baseline;db.baselines=baselines;db.cut_cycle=cut;db.last_day=date;
-  }
-  else if(op=='used') {
-   if(n<0 || n>1073741824000000)return {ok:0,error:'用量超出范围'};
-   let c=C.traffic_summary(db,date,config).cycle;
-   db.adjustments[c.start]=n-c.rx-c.tx-db.pending.rx-db.pending.tx;
-  }
-  else {
-   let range={cycle_day:[1,31],cap_bytes:[0,1073741824000000],warn_percent:[1,100],cut_enabled:[0,1]};
-   if(!range[op] || n<range[op][0] || n>range[op][1] || n!=int(n))return {ok:0,error:'设置值无效'};
-   u.set('lg6851f_cellular','main',op,''+n);if(!u.commit('lg6851f_cellular'))return {ok:0,error:'配置保存失败'};
-  }
-  enforce_cap(db,date,settings());db.checkpoint=now;db.checkpoint_mono=clock(true)[0];
-  db.checkpoint_boot=trim(readfile('/proc/sys/kernel/random/boot_id')??'');db.dirty=false;
-  atomic(DISK,db);atomic(RAM,db);return {ok:1};
- });
-}
 export function sms_get(revision) {
  let pool=read_json(POOL,C.sms_new()),job=read_json(SMS_STATUS,{});
  let rev=''+pool.updated+':'+pool.next+':'+length(pool.messages);

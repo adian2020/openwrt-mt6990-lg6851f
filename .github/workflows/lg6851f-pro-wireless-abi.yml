@@ -302,7 +302,6 @@ jobs:
                          usr/bin/lg6851f-modem-lock usr/bin/lg6851f-modem-status \
                          usr/share/rpcd/ucode/fiberhomedash usr/sbin/lg6851f-dashboard-sampler \
                          www/luci-static/resources/view/modem5g/status_cells_ca_v20261021_27.js \
-                         www/luci-static/resources/view/fiberhome/home_stable_v20261026_71.js \
                          www/luci-static/resources/lg6851f/dashboard_cache_v20261022_44.js \
                          www/luci-static/resources/lg6851f/cells_v20261021_27.js \
                          www/luci-static/resources/view/modem5g/sms_v20261015_3.js; do

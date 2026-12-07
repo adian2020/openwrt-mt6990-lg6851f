@@ -78,17 +78,38 @@ CLOUD_UI_RUNTIME = (
     "usr/share/rpcd/acl.d/luci-app-5gmodem.json", "usr/share/luci/menu.d/luci-app-fiberhome.json",
     "usr/share/rpcd/ucode/luci.lg6851fcell", "usr/share/rpcd/acl.d/luci-app-lg6851f-cellular.json",
     "usr/share/luci/menu.d/luci-app-5gmodem.json", "usr/libexec/lg6851f-traffic.uc",
+    "usr/libexec/lg6851f-cellular", "etc/uci-defaults/97-lg6851f-remove-legacy-fan",
     "usr/libexec/lg6851f-sms-forward.uc", "usr/libexec/lg6851f-dashboard-collect.uc",
     "usr/libexec/lg6851f-radio-collect.uc", "usr/bin/lg6851f-dashboard-collect",
     "usr/bin/lg6851f-radio-collect", "usr/bin/lg6851f-sms-list", "usr/bin/modem5g-sms-send",
     "usr/bin/lg6851f-modem-restart", "usr/bin/lg6851f-modem-details", "lib/functions/lg6851f-radio.sh",
 ) + tuple(f"usr/share/ucode/lg6851f/{name}.uc" for name in (
-    "dashboard", "dashboard-collect", "forward", "radio", "sms", "traffic-core", "net-counters", "cellular-engine",
+    "dashboard", "dashboard-collect", "forward", "radio", "sms", "traffic-core", "net-counters", "cellular-engine", "cellular-core",
 )) + tuple(f"www/luci-static/resources/{path}.js" for path in (
     "modem5g/cellular_v3", "modem5g/cpe_v3", "modem5g/mu_v1", "modem5g/sms_mu_v1",
     "view/modem5g/dashboard_v5", "view/modem5g/traffic_v2", "view/modem5g/forward_v2",
     "pwmfan/visual_v1", "view/pwmfan/panel_v8", "view/pwmfan/control_v6",
     "view/pwmfan/control_ui_v20261026_71",
+    "view/pwmfan/control", "view/pwmfan/control_v4", "view/pwmfan/panel_v2",
+    "view/pwmfan/panel_v3", "view/pwmfan/panel_v5", "view/pwmfan/panel_v6",
+    "view/modem5g/traffic_v20261015_1", "view/modem5g/traffic_v20261016_1", "fiberhome/common",
+)) + tuple(f"www/luci-static/resources/view/fiberhome/{name}.js" for name in (
+    "home", "home_ca_v20261017_1",
+    "home_ca_v20261017_2", "home_ca_v20261017_5",
+    "home_cached_v20261022_42", "home_cached_v20261022_44",
+    "home_initial_v20261020_12", "home_initial_v20261020_19",
+    "home_initial_v20261020_24", "home_initial_v20261020_8",
+    "home_initial_v20261021_27", "home_power_v20261018_1",
+    "home_power_v20261018_2", "home_power_v20261018_3",
+    "home_stable_v20261026_71", "home_systemfix_v20261019_1",
+    "home_systemfix_v20261019_2", "home_v20261014",
+    "home_v20261014_2", "home_v20261014_3",
+    "home_v20261014_4", "home_v20261014_5",
+    "home_v20261015_1", "home_v20261015_2",
+    "home_v20261015_3", "home_v20261016_1",
+    "home_v20261016_2", "home_v20261016_3",
+    "home_v20261016_4", "home_v20261016_5",
+    "home_wireless_v20261019_1",
 ))
 STATUS_MENU = "usr/share/luci/menu.d/luci-mod-status.json"
 STATUS_ACL = "usr/share/rpcd/acl.d/luci-mod-status.json"
@@ -631,7 +652,6 @@ def stage_image(args, sources, environment):
                "usr/libexec/lg6851f-dashboard.ucb", "usr/sbin/lg6851f-dashboard-sampler",
                "usr/share/rpcd/ucode/fiberhomedash",
                "www/luci-static/resources/view/modem5g/status_cells_ca_v20261021_27.js",
-               "www/luci-static/resources/view/fiberhome/home_stable_v20261026_71.js",
                "www/luci-static/resources/fiberhome/common_v20261016_3.js",
                "www/luci-static/resources/lg6851f/dashboard_cache_v20261022_44.js",
                "www/luci-static/resources/lg6851f/cells_v20261021_27.js",
@@ -639,7 +659,7 @@ def stage_image(args, sources, environment):
                *(f"usr/share/mt6990-apk/{name}" for name in
                  ("build.json", "public-key.pem", "repositories.list", "selection.json")),
                *(f"etc/rc.d/{order}{name}" for order, name in PRO_CONTROL_SERVICES))
-    protected = set()
+    protected = {"etc/config/lg6851f_fan"}
     for path in managed:
         if path.startswith("etc/config/"):
             continue

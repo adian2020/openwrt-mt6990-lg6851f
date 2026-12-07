@@ -273,6 +273,18 @@ function fmtTrafficBytes(b) {
 	return value + ' ' + u[i];
 }
 
+function trafficUsage(status) {
+	const dated = status?.clock_ok;
+	return {
+		rx: fmtTrafficBytes(status?.totals?.rx),
+		tx: fmtTrafficBytes(status?.totals?.tx),
+		today: fmtTrafficBytes(dated ? status.today_used : null),
+		month: fmtTrafficBytes(dated ? status.month_used : null),
+		cycle: fmtTrafficBytes(dated ? status.cycle_used : null),
+		remaining: dated && status.remaining == null ? '不限量' : fmtTrafficBytes(dated ? status.remaining : null)
+	};
+}
+
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function injectCss(){
  document.documentElement.classList.remove('mud-bootstrap-theme');
@@ -294,7 +306,7 @@ function toast(text,opts={}){
  return {close,update(value){node.textContent=value;}};
 }
 const call=(method,params=[])=>rpc.declare({object:'luci.modem5g',method,params,nobatch:true,expect:{'':{}}});
-return baseclass.extend({injectCss,esc,confirmBox,toast,fmtTrafficBytes,qLabel,qCol,qScore,
+return baseclass.extend({injectCss,esc,confirmBox,toast,fmtTrafficBytes,trafficUsage,qLabel,qCol,qScore,
  translate:s=>s,localize:()=>{},localizeMenu:()=>{},simSelector:()=>{},busy:(b,on)=>{if(b)b.disabled=!!on;},
- callTrafficGet:call('traffic_get'),callTrafficSet:call('traffic_set',['payload']),callTrafficClear:call('traffic_clear',['confirm'])
+ callTrafficGet:call('traffic_get',['summary_only']),callTrafficSet:call('traffic_set',['payload']),callTrafficClear:call('traffic_clear',['confirm'])
 });

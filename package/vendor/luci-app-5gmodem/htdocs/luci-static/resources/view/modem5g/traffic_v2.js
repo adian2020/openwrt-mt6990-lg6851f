@@ -8,7 +8,7 @@ var ERRORS = { invalid_config: '配置无效', traffic_unavailable: '流量统�
 	storage_failed: '统计数据保存失败', clock_unsynced: '系统时间尚未同步', confirmation_required: '请先确认清空操作' };
 
 return view.extend({
-	load: function() { return L.resolveDefault(M.callTrafficGet(), {}); },
+	load: function() { return L.resolveDefault(M.callTrafficGet(false), {}); },
 	render: function(data) {
 		M.injectCss(); M.localizeMenu();
 		this._disposed = false; this._epoch = 0; this._mutating = false; this._confirming = false;
@@ -92,9 +92,10 @@ return view.extend({
 	},
 	paint: function() {
 		var d = this.data, s = d.status || {}, c = d.config || {}, self = this;
-		this.q('today').textContent = formatUsage(s.today_used); this.q('month').textContent = formatUsage(s.month_used);
-		this.q('cycle').textContent = formatUsage(s.cycle_used);
-		this.q('remaining').textContent = !d.status ? '--' : s.remaining == null ? M.translate('不限量') : formatUsage(s.remaining);
+		var usage = M.trafficUsage(d.status);
+		['today', 'month', 'cycle', 'remaining'].forEach(function(k) {
+			self.q(k).textContent = usage[k];
+		});
 		this.q('today-detail').textContent = M.translate('下行') + ' ' + formatUsage(s.today && s.today.rx) + ' / ' + M.translate('上行') + ' ' + formatUsage(s.today && s.today.tx);
 		this.q('cycle-date').textContent = s.cycle_start || '--';
 		this.q('plan-name').textContent = c.plan_name || M.translate('未设置套餐名称');
@@ -126,7 +127,7 @@ return view.extend({
 		var self = this, epoch = this._epoch;
 		if (this._refresh && this._refresh.epoch === epoch) return this._refresh.promise;
 		var request = { epoch: epoch }; this._refresh = request;
-		request.promise = L.resolveDefault(M.callTrafficGet(), {}).then(function(d) {
+		request.promise = L.resolveDefault(M.callTrafficGet(false), {}).then(function(d) {
 			if (self._disposed || self._epoch !== epoch) return;
 			self.data = d; self.paint();
 		}).finally(function() { if (self._refresh === request) self._refresh = null; });

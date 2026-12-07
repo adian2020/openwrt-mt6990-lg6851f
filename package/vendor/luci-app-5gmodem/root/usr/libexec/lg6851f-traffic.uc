@@ -31,9 +31,12 @@ if (!bus) die('Traffic ubus connection failed\n');
 function ledger(BASE, RUN) {
 fs.mkdir(BASE,448); fs.mkdir(RUN,448);
 let ram = read_json(RUN + '/state.json'), disk = read_json(BASE + '/state.json'), now = time();
+const legacy_config = '/etc/config/lg6851f_cellular';
+let remove_legacy_config = BASE == '/etc/lg6851f-traffic' && fs.stat(legacy_config) != null;
 if (!ram && !disk && BASE == '/etc/lg6851f-traffic') {
     let legacy = read_json('/etc/lg6851f-cellular/traffic.json');
-    if (legacy) disk = core.import_cellular(legacy, uci.cursor().get_all('lg6851f_cellular','main'), now);
+    let settings = remove_legacy_config ? uci.cursor().get_all('lg6851f_cellular','main') : null;
+    if (legacy || settings) disk = core.import_cellular(legacy ?? { version: 1, days: {} }, settings, now);
 }
 let db = core.restore(ram, disk, now);
 if (db.version != 1 || type(db.days) != 'object' || type(db.months) != 'object')
@@ -77,10 +80,13 @@ function checkpoint(force) {
     let ram_ok = atomic(RUN + '/state.json', db);
     if (!ram_ok) storage_error = true;
     if (force || now - saved_at >= 60 || now < saved_at) {
-        if (atomic(BASE + '/state.json', db)) { saved_at = now; storage_error = !ram_ok; }
+        if (atomic(BASE + '/state.json', db)) {
+            saved_at = now; storage_error = !ram_ok;
+            // The replacement now holds the plan. Keep the old history and SMS files.
+            if (remove_legacy_config && fs.unlink(legacy_config)) remove_legacy_config = false;
+        }
         else storage_error = true;
     }
-    atomic(RUN + '/view.json', view(now));
 }
 function sample(force) {
     let now = time();
@@ -102,7 +108,7 @@ function get_data() {
 return {
     device: resolve_device,
     sample: sample,
-    get: { call: function(req) { return get_data(); } },
+    get: { call: function(req) { return req.args?.summary_only === true ? { status: view(time()) } : get_data(); } },
     clear: { args: { confirm: false }, call: function(req) {
         // Cancelled/unconfirmed requests do not sample or write anything.
         if (req.args?.confirm !== true) return { ok: 0, error: 'confirmation_required' };
@@ -151,7 +157,7 @@ function dispatch(method, req) {
     return current[method].call(req);
 }
 const obj = bus.publish(BUS, {
-    get: {args:{slot:0}, call:function(req) {return dispatch('get',req);}},
+    get: {args:{slot:0,summary_only:false}, call:function(req) {return dispatch('get',req);}},
     set: {args:{slot:0,payload:''}, call:function(req) {return dispatch('set',req);}},
     clear: {args:{slot:0,confirm:false}, call:function(req) {return dispatch('clear',req);}},
     flush: {call:function(req) {return current.flush.call(req);}}

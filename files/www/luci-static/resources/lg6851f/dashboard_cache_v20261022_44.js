@@ -7,7 +7,7 @@ var KEY='lg6851f.dashboard.display.v1', LIMIT=262144, RADIO_MAX_AGE=45000;
 var groups={
  signal:'rat bars op rsrp metric-chips',
  cell:'cellline radio-metrics lteanchor bw ca qci ambr reg',
- traffic:'dl ul rx tx spark-dl spark-ul tr-day tr-month tr-left',
+ traffic:'dl ul spark-dl spark-ul',
  network:'ip apn sess dns lanip leases wleases carr plmn roaming',
  system:'host uptime dot temps cpu cpu-bar ram ram-bar ram-sub disk disk-bar freqs ppe connections batt batt-l batt-kpi model fwos modem fwmodel fw slot',
  wifi:'ssid5 ssid24 chan5 chan24 txpower5 txpower24 wenc whid wcountry wcl clist ssid chan whostapd',

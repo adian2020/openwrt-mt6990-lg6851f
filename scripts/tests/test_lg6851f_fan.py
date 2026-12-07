@@ -15,9 +15,11 @@ PACKAGE = ROOT / 'package/vendor/luci-app-pwmfan'
 class FanStatusTest(unittest.TestCase):
     def test_direct_menu_and_hidden_legacy_redirect(self):
         menu = json.loads((PACKAGE/'root/usr/share/luci/menu.d/luci-app-pwmfan.json').read_text())
-        self.assertEqual(menu['admin/pwmfan']['action'], dict(type='view', path='pwmfan/panel_v8'))
+        self.assertNotIn('admin/pwmfan', menu)
+        self.assertEqual(menu['admin/system/fan-control']['title'], '风扇控制')
+        self.assertEqual(menu['admin/system/fan-control']['action'], dict(type='view', path='pwmfan/panel_v8'))
         self.assertNotIn('title', menu['admin/pwmfan/control'])
-        self.assertEqual(menu['admin/pwmfan/control']['action'], dict(type='alias', path='admin/pwmfan'))
+        self.assertEqual(menu['admin/pwmfan/control']['action'], dict(type='alias', path='admin/system/fan-control'))
 
     def test_dashboard_can_only_read_fan_status(self):
         modem=ROOT/'package/vendor/luci-app-5gmodem'

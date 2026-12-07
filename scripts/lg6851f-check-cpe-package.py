@@ -72,12 +72,17 @@ expected_views = {
     'admin/modem5g/sms': 'modem5g/sms_v20261015_3',
     'admin/modem5g/traffic': 'modem5g/traffic_v2',
     'admin/modem5g/forward': 'modem5g/forward_v2',
-    'admin/pwmfan': 'pwmfan/panel_v8',
+    'admin/system/fan-control': 'pwmfan/panel_v8',
     'admin/modem5g/network': 'modem5g/network_v20261026_71',
     'admin/modem5g/terminal': 'modem5g/terminal_v20261016_1',
     'admin/home': 'modem5g/dashboard_v5',
     'admin/system/boot_slots': 'system/lg6851f-slots',
 }
+if menus.get('admin/pwmfan', {}).get('title'):
+    errors.append('PWM 风扇仍出现在主菜单')
+if any(route.startswith('admin/modem5g/') and entry.get('title') == '流量统计'
+       for route, entry in menus.items()):
+    errors.append('旧流量统计仍出现在蜂窝菜单')
 acl_files = [
     'luci-app-5gmodem.json', 'luci-app-fiberhome.json',
     'luci-app-lg6851f-cellular.json', 'luci-lg6851f-wireless-shared.json',
@@ -116,7 +121,7 @@ def check_js(asset):
     if not required(path):
         return
     source = path.read_text()
-    namespaces = ('lg6851f.', 'modem5g.', 'fiberhome.', 'pwmfan.')
+    namespaces = ('lg6851f.', 'modem5g.', 'fiberhome.', 'pwmfan.', 'view.pwmfan.')
     for module in re.findall(r"['\"]require ([\w.-]+)(?: as \w+)?['\"]", source):
         if module.startswith(namespaces):
             check_js(module.replace('.', '/')+'.js')
@@ -159,12 +164,20 @@ for name in [
 for name in ('mipc_wan_cli', 'sample_nw', 'lg6851f-network-led', 'lg6851f-sms-list',
              'lg6851f-modem-restart', 'lg6851f-modem-details'):
     required(chain/'usr/bin'/name, executable=True)
+required(installed('etc/uci-defaults/97-lg6851f-remove-legacy-fan'), executable=True)
+for path in ('etc/config/lg6851f_fan', 'etc/config/lg6851f_cellular',
+             'etc/init.d/lg6851f-cellular-traffic'):
+    if installed(path).exists():
+        errors.append(f'旧配置或服务仍被打包：{path}')
 if args.rootfs:
+    for pattern in ('view/fiberhome/home*.js', 'view/modem5g/traffic_v2026101*.js',
+                    'view/pwmfan/control.js', 'view/pwmfan/control_v4.js', 'view/pwmfan/control_ui_v*.js',
+                    'view/pwmfan/panel_v[2356].js'):
+        for path in assets.glob(pattern):
+            errors.append(f'旧页面仍被打包：{path}')
     for name, order in [('lg6851f-traffic', 'S96'), ('lg6851f-fan-control', 'S96'),
                         ('lg6851f-sms-forward', 'S98')]:
         required(root/'etc/rc.d'/(order+name), executable=True)
-    if (root/'etc/init.d/lg6851f-cellular-traffic').exists():
-        errors.append('旧流量统计服务会与流量管理重复采集')
     for name in ('modem5g-at', 'modem5g-sms-send', 'lg6851f-ipv6-prefix'):
         required(root/'usr/bin'/name, executable=True)
 required(feed_root/'usr/bin/lg6851f-archive-ab-report',executable=True)

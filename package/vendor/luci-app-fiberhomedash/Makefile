@@ -1,7 +1,7 @@
 #
 # luci-app-fiberhomedash - LG6851F / MT6990 status dashboard (fiberhome style)
 #
-# SIP: script-only package (ucode backend + LuCI JS view + i18n), so PKGARCH is
+# SIP: script-only package (ucode backend, settings and i18n), so PKGARCH is
 # all/noarch.  Built inside the OpenWrt tree so the .apk is signed with the
 # same key the firmware already trusts (/etc/apk/keys/public-key.pem).
 #
@@ -9,12 +9,13 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-fiberhomedash
 PKG_VERSION:=1.0.0
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_MAINTAINER:=OpenWrt MT6990 LG6851F integration
 PKG_LICENSE:=Apache-2.0
 
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)
+PKG_FILE_DEPENDS:=$(TOPDIR)/files/etc/config/fiberhomedash $(TOPDIR)/files/usr/share/rpcd/ucode/fiberhomedash
 
 include $(INCLUDE_DIR)/package.mk
 
@@ -23,7 +24,7 @@ define Package/luci-app-fiberhomedash
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
   TITLE:=LG6851F / MT6990 status dashboard (fiberhome style)
-  DEPENDS:=+luci-base +rpcd-mod-ucode +ucode +ucode-mod-fs +ucode-mod-math
+  DEPENDS:=+luci-base +rpcd-mod-ucode +ucode +ucode-mod-fs +ucode-mod-math +ucode-mod-uci +ucode-mod-ubus +ucode-mod-uloop
   PKGARCH:=all
 endef
 
@@ -40,11 +41,7 @@ endef
 
 define Package/luci-app-fiberhomedash/install
 	$(INSTALL_DIR) $(1)/usr/share/rpcd/ucode
-	$(INSTALL_BIN) ./files/usr/share/rpcd/ucode/fiberhomedash $(1)/usr/share/rpcd/ucode/fiberhomedash
-	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/fiberhome
-	$(INSTALL_DATA) ./files/www/luci-static/resources/view/fiberhome/home.js $(1)/www/luci-static/resources/view/fiberhome/home.js
-	$(INSTALL_DIR) $(1)/www/luci-static/resources/fiberhome
-	$(INSTALL_DATA) ./files/www/luci-static/resources/fiberhome/common.js $(1)/www/luci-static/resources/fiberhome/common.js
+	$(INSTALL_BIN) $(TOPDIR)/files/usr/share/rpcd/ucode/fiberhomedash $(1)/usr/share/rpcd/ucode/fiberhomedash
 	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d
 	$(INSTALL_DATA) ./files/usr/share/luci/menu.d/luci-app-fiberhome.json $(1)/usr/share/luci/menu.d/luci-app-fiberhome.json
 	$(INSTALL_DIR) $(1)/usr/share/rpcd/acl.d
@@ -55,7 +52,7 @@ define Package/luci-app-fiberhomedash/install
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) ./files/etc/init.d/fiberhomedash $(1)/etc/init.d/fiberhomedash
 	$(INSTALL_DIR) $(1)/etc/config
-	$(INSTALL_CONF) ./files/etc/config/fiberhomedash $(1)/etc/config/fiberhomedash
+	$(INSTALL_CONF) $(TOPDIR)/files/etc/config/fiberhomedash $(1)/etc/config/fiberhomedash
 endef
 
 define Package/luci-app-fiberhomedash/postinst

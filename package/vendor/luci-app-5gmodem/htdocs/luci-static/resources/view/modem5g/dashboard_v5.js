@@ -215,7 +215,7 @@ return view.extend({
 
 </div><!-- /mud-body -->`;
   this.previous=null;this.history={rx:[],tx:[]};this.disposed=false;this.identShown=false;this.identity=null;
-  this.details=data;this.stock=null;this.nextDetails=0;this.nextSnapshot=0;this.snapshotFailures=0;
+  this.details=data;this.traffic=null;this.stock=null;this.nextDetails=0;this.nextSnapshot=0;this.snapshotFailures=0;
   this.cellTable=this.root.querySelector('#fhd-neigh');
   this.detachThemes=[...this.root.querySelectorAll('.fhd-dashboard')].map(node=>stockTheme.attach(node));
   this.root.querySelector('.mud-hero-meta').append(E('span',{'class':'mud-chip',title:'单 SIM，使用 modem5g 数据接口'},'当前 SIM'));
@@ -224,14 +224,14 @@ return view.extend({
   this.unsubscribeWireless=sharedWireless.subscribe(frame=>this.paintClients(frame));
   if(stock?.status)this.paintSnapshot(stock);
   else {this.paint(data);this.paintClients(sharedWireless.cached());}
-  this.wire();
-  this.refreshTask=()=>this.refresh();this.sampleTask=()=>this.sample();this.fanTask=()=>this.refreshFan();
+  this.wire();this.paintTraffic();
+  this.refreshTask=()=>this.refresh();this.sampleTask=()=>this.sample();this.fanTask=()=>this.refreshFan();this.trafficTask=()=>this.refreshTraffic();
   this.onPageHide=()=>this.display?.flush();window.addEventListener('pagehide',this.onPageHide);
   this.startTimer=setTimeout(()=>{
    if(this.disposed)return;
    if(!this.stock)this.sample();
-   this.refresh();this.refreshFan();
-   poll.add(this.sampleTask,2);poll.add(this.refreshTask,2);poll.add(this.fanTask,2);
+   this.refresh();this.refreshFan();this.refreshTraffic();
+   poll.add(this.sampleTask,2);poll.add(this.refreshTask,2);poll.add(this.fanTask,2);poll.add(this.trafficTask,5);
   },this.stock?0:1000);
   return this.root;
  },
@@ -239,7 +239,7 @@ return view.extend({
   this.disposed=true;clearTimeout(this.startTimer);
   this.unsubscribeWireless?.();this.detachThemes?.forEach(detach=>detach());
   this.display?.destroy();window.removeEventListener('pagehide',this.onPageHide);
-  poll.remove(this.refreshTask);poll.remove(this.sampleTask);poll.remove(this.fanTask);
+  poll.remove(this.refreshTask);poll.remove(this.sampleTask);poll.remove(this.fanTask);poll.remove(this.trafficTask);
  },
  paintFan(data){this.set('fan-name',F.update(this.fanVisual,data).name);},
  async refreshFan(){
@@ -247,6 +247,30 @@ return view.extend({
   try{const data=await F.read();if(!this.disposed)this.paintFan(data);}
   catch(error){}
   finally{this.fanBusy=false;}
+ },
+ async refreshTraffic(){
+  if(this.trafficBusy||this.disposed||document.hidden)return;
+  this.trafficBusy=true;
+  let status;
+  try{status=(await M.callTrafficGet(true))?.status;}
+  catch(error){}
+  finally{this.trafficBusy=false;}
+  if(this.disposed)return;
+  if(status)this.traffic=status;
+  this.paintTraffic(!status);
+ },
+ paintTraffic(unavailable=false){
+  const status=this.traffic,usage=M.trafficUsage(status);
+  for(const [field,key] of Object.entries({rx:'rx',tx:'tx','tr-day':'today','tr-month':'month','tr-left':'remaining'}))
+   this.set(field,usage[key]);
+  const age=Date.now()/1000-status?.updated_at;
+  this.q('traffic-warning').textContent=unavailable
+   ?(status?'流量账本暂不可用，保留上次读数':'流量账本暂不可用')
+   :!status?'正在读取流量账本'
+   :status.storage_error?'统计保存失败，请检查可写存储'
+   :!status.clock_ok?'系统时间未同步，今日和月度数据尚不能归档'
+   :!status.available?'蜂窝统计网卡暂不可用，保留已记录用量'
+   :!(age>=0&&age<30)?'流量统计暂未更新，当前显示上次记录':'';
  },
  q(id){return this.root.querySelector('#mud-'+id);},
  paintField(id,value,render){
@@ -417,13 +441,6 @@ return view.extend({
   const sameRat=servingRat?primary?.rat===servingRat:!cell;
   const carrierWidth=sameRat?primary?.dl_bandwidth_mhz:null;
   this.set('bw',width!=null?width+' MHz':carrierWidth!=null && carrierWidth===primary.ul_bandwidth_mhz?carrierWidth+' MHz':this.pair(carrierWidth,sameRat?primary?.ul_bandwidth_mhz:null,' MHz'));
-  const traffic=data.traffic,net=info?.net?.mobile||info?.net?.sipa_eth0;
-  ['rx','tx'].forEach(k=>this.set(k,M.fmtTrafficBytes(traffic?.totals?.[k]??net?.[k])));
-  this.set('tr-day',traffic?.clock_ok?M.fmtTrafficBytes(traffic.today_used):null);
-  this.set('tr-month',traffic?.clock_ok?M.fmtTrafficBytes(traffic.month_used):null);
-  this.set('tr-left',!traffic?.clock_ok?null:traffic.remaining==null?'不限量':M.fmtTrafficBytes(traffic.remaining));
-  const trafficAge=Date.now()/1000-traffic?.updated_at;
-  this.q('traffic-warning').textContent=!traffic?'正在读取流量账本':traffic.storage_error?'统计保存失败，请检查可写存储':!traffic.clock_ok?'系统时间未同步，今日和月度数据尚不能归档':!(trafficAge>=0&&trafficAge<30)?'流量统计暂未更新，当前显示上次记录':!traffic.available?'蜂窝统计网卡暂不可用，保留已记录用量':'';
   this.set('ip',(wan?[wan.ip4,wan.ip6]:[address(n['ipv4-address']),data.ipv6_global?.join(' · ')]).filter(Boolean).join(' / ')||null);
   this.set('apn',wan?.apn??data.apn?.apn);this.set('dns',wan?wan.dns:n['dns-server']?.join(' · '));
   this.set('sess',C.elapsed(wan?wan.uptime:n.uptime));

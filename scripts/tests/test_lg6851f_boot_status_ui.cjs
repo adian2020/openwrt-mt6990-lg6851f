@@ -32,6 +32,10 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
      if(spec.method==='bootstrap'){deviceRequests.push(args);return structuredClone(window.stock);}
      if(spec.method==='get_dashboard')return new Promise(resolve=>{window.resolveDetails=resolve;});
      if(spec.method==='get_status')return null;
+     if(spec.method==='traffic_get'){
+      if(args[0]!==true)throw Error('Dashboard must request only the ledger summary');
+      return {status:structuredClone(window.ledgerStatus)};
+     }
      throw Error('Unexpected RPC '+spec.method);
     }},ui={};
     const cellular=new Function('baseclass',files['modem5g/cellular_v3'])(baseclass);
@@ -65,6 +69,8 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
                        {rat:'nr',band:78,arfcn:627264,pci:590}],
         neigh:[{rat:'nr',band:78,arfcn:640000,pci:99}]}};
 
+    window.ledgerStatus={totals:{rx:12e9,tx:3e9},clock_ok:true,available:true,
+     today_used:5e8,month_used:15e9,remaining:85e9,updated_at:Date.now()/1000};
     window.data={current_slot:'B',modem:{},network:{},temperatures:[],memory:{},boot_confirmation:{state:'pending'},
      clients:[{mac:'02:00:00:00:00:ff'}],leases:[{hostname:'旧采集结果'}]};
     document.querySelector('main').append(vm.render(await vm.load()));
@@ -77,6 +83,20 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
    assert.match(await page.locator('#mud-rsrp').textContent(),/-91.5/);
    assert.deepEqual(await page.evaluate(()=>deviceRequests),[[]]);
    await page.waitForFunction(()=>window.resolveDetails);
+   await page.waitForFunction(()=>document.querySelector('#mud-tr-day').textContent==='500 MB');
+   assert.deepEqual(await page.locator('#mud-tr-day,#mud-tr-month,#mud-tr-left,#mud-rx,#mud-tx').allTextContents(),
+    ['12 GB','3 GB','500 MB','15 GB','85 GB']);
+   await page.evaluate(async()=>{
+    ledgerStatus.clock_ok=false;
+    await vm.refreshTraffic();
+   });
+   assert.equal(await page.locator('#mud-tr-left').textContent(),'--');
+   await page.evaluate(async()=>{
+    Object.assign(ledgerStatus,{clock_ok:true,today_used:0,month_used:0,remaining:100e9,totals:{rx:0,tx:0}});
+    await vm.refreshTraffic();
+   });
+   assert.equal(await page.locator('#mud-tr-month').textContent(),'0 B');
+   assert.equal(await page.locator('#mud-tr-left').textContent(),'100 GB');
    await page.evaluate(()=>resolveDetails(data));
    for(const state of ['pending','waiting','confirmed','failed','unknown']){
     await page.evaluate(state=>vm.paint({...data,boot_confirmation:{state,exit_code:state==='failed'?75:0}}),state);

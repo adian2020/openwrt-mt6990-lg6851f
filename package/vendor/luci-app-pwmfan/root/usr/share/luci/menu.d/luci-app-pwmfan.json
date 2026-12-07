@@ -1,23 +1,26 @@
 {
-	"admin/pwmfan": {
-		"title": "PWM Fan",
-		"order": 30,
+	"admin/system/fan-control": {
+		"title": "风扇控制",
+		"order": 65,
 		"action": {
 			"type": "view",
 			"path": "pwmfan/panel_v8"
 		},
 		"depends": {
-			"acl": [ "luci-app-pwmfan" ]
+			"acl": [
+				"luci-app-pwmfan"
+			]
 		}
 	},
-
 	"admin/pwmfan/control": {
 		"action": {
 			"type": "alias",
-			"path": "admin/pwmfan"
+			"path": "admin/system/fan-control"
 		},
 		"depends": {
-			"acl": [ "luci-app-pwmfan" ]
+			"acl": [
+				"luci-app-pwmfan"
+			]
 		}
 	}
 }
