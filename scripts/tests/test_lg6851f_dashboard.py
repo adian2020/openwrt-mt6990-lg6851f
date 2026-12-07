@@ -202,10 +202,11 @@ class DashboardTest(unittest.TestCase):
         self.write(path, '{broken')
         self.assertIsNone(self.run_ucode(source))
 
-    def rpc(self, method, args=None, **overrides):
+    def rpc(self, method, args=None, *, deployed=False, **overrides):
         # Only replace the external transport/config adapters. Execute the entire
         # production method implementation in the actual ucode interpreter.
-        source = (PACKAGE / 'root/usr/share/rpcd/ucode/luci.modem5g').read_text()
+        rpc_root = ROOT / 'files' if deployed else PACKAGE / 'root'
+        source = (rpc_root / 'usr/share/rpcd/ucode/luci.modem5g').read_text()
         source = source.replace("from 'fs';", "from 'testfs';").replace("from 'uci';", "from 'testuci';")
         source = source.replace("return { 'luci.modem5g': methods };", "export const rpc_methods = methods;")
         self.write('/rpc-under-test.uc', source)
@@ -215,6 +216,7 @@ class DashboardTest(unittest.TestCase):
             export function mkdtemp(path) {return index(path,'lock-job')>=0?'/tmp/lg6851f-lock-job.test':'/tmp/test-reading';}
             export function rmdir(path) {return true;}
             export function unlink(path) {delete TEST_CACHE[path];return true;}
+            export function writefile(path,data) {TEST_CACHE[path]=data;return length(data);}
             export function open(path, mode, perm) {
                 TEST_CACHE[path] = {perm};
                 return {write:function(data) { TEST_CACHE[path].data=data; return length(data); }, close:function() { return true; }};
@@ -281,6 +283,12 @@ class DashboardTest(unittest.TestCase):
             self.assertNotIn('modem5g-at', command)
             self.assertNotIn('lg6851f-modem-lock', command)
             self.assertNotIn('lg6851f-modem-details', command)
+
+    def test_deployed_cold_dashboard_reads_slot_before_collector(self):
+        reply = self.rpc('get_dashboard', deployed=True, TEST_FILES={'/proc/cmdline':'root=/dev/mmcblk0p39 rw'})
+        self.assertTrue(reply['result']['initializing'])
+        self.assertEqual(reply['result']['current_slot'], 'B')
+        self.assertEqual(reply['commands'], ['/usr/bin/lg6851f-dashboard-collect >/dev/null 2>&1 </dev/null &'])
 
     def test_dashboard_fresh_cache_returns_without_spawning_or_queries(self):
         frame={'boot_id':'test-boot','collected_at':int(time.time()),'modem':{'rsrp':-101},'collector_phase':'complete'}

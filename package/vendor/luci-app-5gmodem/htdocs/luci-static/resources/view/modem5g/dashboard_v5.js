@@ -10,20 +10,28 @@
 'require fiberhome.common_v20261016_3 as stockDashboard';
 'require lg6851f.theme_v20261015_1 as stockTheme';
 'require lg6851f.wireless_v20261023_53 as sharedWireless';
+'require lg6851f.dashboard_cache_v20261022_44 as displayStore';
 // 布局取自 MU300（MIT），数据与控制只接 MT6990 既有接口。
-const rateCacheKey='lg6851f-dashboard-rates-v1';
-function validSample(sample){return !!sample?.device&&!!sample?.boot_id&&['at','rx','tx'].every(key=>Number.isFinite(sample[key])&&sample[key]>=0);}
-function readRateCache(){try{return JSON.parse(sessionStorage.getItem(rateCacheKey));}catch(error){return null;}}
-function recentRate(cache,current){
- return validSample(current)&&validSample(cache?.sample)&&cache.sample.boot_id===current.boot_id&&cache.sample.device===current.device&&
-  current.at>=cache.sample.at&&current.at-cache.sample.at<=10&&current.rx>=cache.sample.rx&&current.tx>=cache.sample.tx&&
-  ['rx','tx'].every(key=>Number.isFinite(cache.rate?.[key])&&cache.rate[key]>=0)?cache.rate:null;
-}
-function saveRateCache(sample,rate,cpu){try{sessionStorage.setItem(rateCacheKey,JSON.stringify({sample,rate,cpu}));}catch(error){}}
-
+const displayOptions={
+ key:'lg6851f.dashboard.mud.display.v1',prefix:'mud-',preserveClass:true,
+ ids:{freqs:'mud-cpu-freq'},
+ legacy:'rat bars op rsrp metric-chips cellline radio-metrics lteanchor bw qci ambr reg ip apn sess dns lanip leases wleases carr plmn host uptime temps cpu cpu-bar ram ram-bar ram-sub disk disk-bar model fwos modem fwmodel fw wenc whid wcountry wcl clist imei imsi iccid'.split(' '),
+ missing:(id,value)=>/^(?:未获取|未取得状态|正在注册|正在更新|正在读取无线客户端…|小区数据更新中)(?: \/ 未获取)?$/.test(value)
+};
 const address=rows=>(rows||[]).map(r=>r.address+'/'+r.mask).join(' · ');
 const text=v=>v==null||v===''?'未获取':String(v);
-const realtime=rpc.declare({object:'fiberhomedash',method:'realtime',params:['device_lists'],nobatch:true,expect:{'':{}}});
+const masked=value=>typeof value==='string'&&value?value.length>7?value.slice(0,4)+'****'+value.slice(-3):'****':null;
+function percentage(used,total){
+ return Number.isFinite(used)&&Number.isFinite(total)&&total>0&&used>=0&&used<=total?100*used/total:null;
+}
+function rateBetween(previous,current){
+ return current&&previous&&current.at-previous.at<=10?C.delta(previous,current):null;
+}
+const bootstrap=rpc.declare({object:'fiberhomedash',method:'bootstrap',nobatch:true,expect:{'':{}}});
+function mobileSample(net,bootId){
+ if(!net?.up||!net.interface||!bootId||![net.sample_ts,net.rx,net.tx].every(Number.isFinite))return null;
+ return {device:net.interface,boot_id:bootId,at:net.sample_ts,rx:net.rx,tx:net.tx};
+}
 function nrModulation(mcs){
  if(mcs==null||!Number.isInteger(Number(mcs))||Number(mcs)<0)return '--';
  if(mcs<=9)return 'QPSK';
@@ -34,17 +42,11 @@ const bandLabel=row=>(row.rat==='nr'?'NR n':'LTE B')+(row.band??'--');
 const action=rpc.declare({object:'luci.modem5g',method:'dashboard_action',params:['operation'],nobatch:true,expect:{'':{}}});
 return view.extend({
  async load(){
-  const [data,first,fan,stock]=await Promise.all([C.dashboard(),C.rates().catch(()=>null),F.read().catch(()=>null),realtime(true).catch(()=>null)]),cached=readRateCache(),rate=recentRate(cached,first);
-  if(rate)return {data,fan,stock,current:first,rate,cpu:C.cpu(cached.sample.cpu,first.cpu)??cached.cpu??null,cached:true};
-  if(validSample(first)){
-   await new Promise(resolve=>setTimeout(resolve,250));
-   const current=await C.rates().catch(()=>null),measured=validSample(current)?C.delta(first,current):null;
-   return {data,fan,stock,current,rate:measured,cpu:C.cpu(first.cpu,current?.cpu),cached:false};
-  }
-  return {data,fan,stock,current:first,rate:null,cpu:null,cached:false};
+  if(displayStore.hasStoredDisplay(displayOptions))return {};
+  return {stock:await bootstrap().catch(()=>null)};
  },
 
- render({data,current,rate,cpu,cached,fan,stock}){
+ render({data={},stock,fan}={}){
   M.injectCss();stockDashboard.injectCss();this.root=document.createElement('div');this.root.className='mud mud-dashboard-fan';
   this.root.innerHTML=`
 <style>
@@ -77,6 +79,7 @@ return view.extend({
     <div class="mud-rat" id="mud-rat">--<span class="mud-bars" id="mud-bars"><i style="height:25%"></i><i style="height:45%"></i><i style="height:65%"></i><i style="height:85%"></i><i style="height:100%"></i></span></div>
     <div class="mud-op" id="mud-op">--</div>
     <div class="mud-cellline" id="mud-cellline"></div>
+    <div class="mud-note" id="mud-live-state" role="status" hidden><span id="mud-live-text"></span></div>
   </div>
   <div class="mud-hero-r">
     <div class="mud-rsrp" id="mud-rsrp">--</div>
@@ -211,58 +214,135 @@ return view.extend({
 </div>
 
 </div><!-- /mud-body -->`;
-  this.previous=current;this.history={rx:[],tx:[]};this.disposed=false;this.identShown=false;
+  this.previous=null;this.history={rx:[],tx:[]};this.disposed=false;this.identShown=false;this.identity=null;
+  this.details=data;this.stock=null;this.nextDetails=0;this.nextSnapshot=0;this.snapshotFailures=0;
   this.cellTable=this.root.querySelector('#fhd-neigh');
   this.detachThemes=[...this.root.querySelectorAll('.fhd-dashboard')].map(node=>stockTheme.attach(node));
   this.root.querySelector('.mud-hero-meta').append(E('span',{'class':'mud-chip',title:'单 SIM，使用 modem5g 数据接口'},'当前 SIM'));
   this.fanVisual=F.create();this.q('fan-visual').append(this.fanVisual);this.paintFan(fan);
-  this.stock=stock;
+  this.display=displayStore.create(this.root,displayOptions);this.display.start();
   this.unsubscribeWireless=sharedWireless.subscribe(frame=>this.paintClients(frame));
-  this.paintFrequency(stock?.cpu);this.paintDeviceLists(stock);
-  this.paint(data);this.paintRates(current,rate,cpu,cached);this.wire();
+  if(stock?.status)this.paintSnapshot(stock);
+  else {this.paint(data);this.paintClients(sharedWireless.cached());}
+  this.wire();
   this.refreshTask=()=>this.refresh();this.sampleTask=()=>this.sample();this.fanTask=()=>this.refreshFan();
-  poll.add(this.refreshTask,10);poll.add(this.sampleTask,2);poll.add(this.fanTask,2);return this.root;
+  this.onPageHide=()=>this.display?.flush();window.addEventListener('pagehide',this.onPageHide);
+  this.startTimer=setTimeout(()=>{
+   if(this.disposed)return;
+   if(!this.stock)this.sample();
+   this.refresh();this.refreshFan();
+   poll.add(this.sampleTask,2);poll.add(this.refreshTask,2);poll.add(this.fanTask,2);
+  },this.stock?0:1000);
+  return this.root;
  },
  unload(){
-  this.disposed=true;
+  this.disposed=true;clearTimeout(this.startTimer);
   this.unsubscribeWireless?.();this.detachThemes?.forEach(detach=>detach());
+  this.display?.destroy();window.removeEventListener('pagehide',this.onPageHide);
   poll.remove(this.refreshTask);poll.remove(this.sampleTask);poll.remove(this.fanTask);
  },
  paintFan(data){this.set('fan-name',F.update(this.fanVisual,data).name);},
  async refreshFan(){
-  if(this.fanBusy||this.disposed)return;this.fanBusy=true;
+  if(this.fanBusy||this.disposed||document.hidden)return;this.fanBusy=true;
   try{const data=await F.read();if(!this.disposed)this.paintFan(data);}
-  catch(error){if(!this.disposed)this.paintFan(null);}
+  catch(error){}
   finally{this.fanBusy=false;}
  },
  q(id){return this.root.querySelector('#mud-'+id);},
- set(id,value){this.q(id).textContent=text(value);},
+ paintField(id,value,render){
+  if(this.display&&!this.display.allowed(id,value))return;
+  render();
+  if(!this.identShown||!['imei','imsi','iccid'].includes(id))this.display?.remember(id);
+ },
+ set(id,value){
+  const el=this.q(id),shown=text(value);
+  this.paintField(id,value,()=>{if(el.textContent!==shown)el.textContent=shown;});
+ },
  pair(a,b,unit=''){return text(a)+(a==null?'':unit)+' / '+text(b)+(b==null?'':unit);},
- async refresh(){if(this.busy||this.disposed)return;this.busy=true;try{const data=await C.dashboard();if(!this.disposed)this.paint(data);}finally{this.busy=false;}},
- async sample(){
-  if(this.sampling||this.disposed)return;this.sampling=true;
+ async refresh(force=false){
+  if(this.busy||this.disposed||document.hidden||(!force&&Date.now()<this.nextDetails))return;
+  this.busy=true;
   try{
-   const [current,stock]=await Promise.all([C.rates().catch(()=>null),realtime(true).catch(()=>null)]);
+   const data=await C.dashboard();
+   if(!this.disposed&&(!data.boot_id||!this.stock?.boot_id||data.boot_id===this.stock.boot_id)){this.details=data;this.paint(data);}
+   this.nextDetails=Date.now()+(data.initializing||data.collector_phase!=='complete'?2000:10000);
+  }catch(error){this.nextDetails=Date.now()+2000;}
+  finally{this.busy=false;}
+ },
+ async sample(){
+  if(this.sampling||this.disposed||document.hidden||Date.now()<this.nextSnapshot)return;
+  this.sampling=true;
+  try{
+   const stock=await bootstrap();
    if(this.disposed)return;
-   if(stock){this.stock=stock;this.paintFrequency(stock.cpu);this.paintCell(this.data);this.paintDeviceLists(stock);}
-   if(current){const rate=C.delta(this.previous,current),cached=rate?null:recentRate(readRateCache(),current);
-    this.paintRates(current,rate||cached,C.cpu(this.previous?.cpu,current.cpu),!rate&&!!cached);this.previous=current;}
+   if(!stock?.status||!stock.cpu||!stock.cell)throw Error('Invalid dashboard snapshot');
+   this.paintSnapshot(stock);
+   this.snapshotFailures=0;this.nextSnapshot=0;
+  }catch(error){
+   if(this.disposed)return;
+   this.nextSnapshot=Date.now()+Math.min(15000,2000*2**Math.min(++this.snapshotFailures,3));
+   if(this.display.radioExpired()){
+    const cell={error:'no_response',health:{}};
+    this.stock=this.stock?{...this.stock,cell}:null;
+    this.display.context(cell,null);this.paintCell(this.data);
+   }
+   else if(this.display.items.rsrp)this.display.pending.rsrp=true;
+   this.display.paintNotes();
   }finally{this.sampling=false;}
  },
- paintRates(current,rate,cpu,cached){
-  if(rate&&!cached)saveRateCache(current,rate,cpu);
+ paintSnapshot(stock){
+  const rebooted=this.stock?.boot_id&&stock.boot_id&&this.stock.boot_id!==stock.boot_id;
+  if(rebooted){
+   this.details={};this.previous=null;this.history={rx:[],tx:[]};this.identShown=false;this.identity=null;
+   for(const id of ['clist','wcl','leases','wleases','dl','ul','spark-dl','spark-ul'])this.display.forget(id);
+  }
+  const cell=stock.cell;
+  const prefill=!cell?.health?.signal_valid&&stock.prefill_cell?.health?.signal_valid&&
+   stock.prefill_cell.radio_epoch===cell?.radio_epoch&&!['radio_off','not_registered','radio_switching'].includes(cell?.error);
+  this.stock=prefill?{...stock,cell:stock.prefill_cell}:stock;
+  const info=stock.status.info;
+  this.display.context(this.stock.cell,info);
+  this.paint(this.details);
+  this.paintFrequency(stock.cpu);this.paintDeviceLists({wireless:stock.wireless,lan:info?.lan});
+  const net=info?.net?.mobile||info?.net?.sipa_eth0;
+  const prior=info?.net_previous?.mobile||info?.net_previous?.sipa_eth0;
+  const current=mobileSample(net,stock.boot_id);
+  const previous=mobileSample(prior,stock.boot_id);
+  const measured=rateBetween(this.previous,current)||rateBetween(previous,current);
+  const same=current&&this.previous?.at===current.at&&this.previous?.device===current.device&&this.previous?.boot_id===current.boot_id;
+  this.display.clear.traffic=net?.up===0||net?.up===false;
+  if(!same)this.paintRates(measured,stock.cpu?.percent);
+  else this.paintCpu(stock.cpu?.percent);
+  if(net?.up===0||net?.up===false){
+   this.history={rx:[],tx:[]};
+   for(const id of ['spark-dl','spark-ul']){
+    this.display.forget(id);this.q(id).replaceChildren();
+   }
+  }
+  this.previous=current;
+  this.display.paintNotes();if(!this.display.lastWrite)this.display.flush();
+ },
+ paintCpu(cpu){
+  if(!Number.isFinite(cpu)||cpu<0||cpu>100)return;
+  this.set('cpu',cpu.toFixed(1)+'%');
+  this.paintField('cpu-bar',cpu,()=>{this.q('cpu-bar').style.width=cpu+'%';});
+ },
+ paintRates(rate,cpu){
   ['rx','tx'].forEach((key,n)=>{
-   const el=this.q(n?'ul':'dl');el.textContent=rate?C.bytes(rate[key])+'/s':'未获取';el.title=cached?'最近一次真实速率':'实时速率';
-   if(rate){this.history[key].push(rate[key]);if(this.history[key].length>40)this.history[key].shift();}
+   const id=n?'ul':'dl',chart=n?'spark-ul':'spark-dl';
+   this.set(id,rate?C.bytes(rate[key])+'/s':null);
+   if(!rate)return;
+   this.history[key].push(rate[key]);if(this.history[key].length>40)this.history[key].shift();
    const values=this.history[key],svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),line=document.createElementNS(svg.namespaceURI,'polyline');
    svg.setAttribute('viewBox','0 0 240 40');svg.style.cssText='width:100%;height:40px';const max=Math.max(1,...values);
-   line.setAttribute('points',values.map((v,i)=>(i*240/Math.max(1,values.length-1))+','+(39-v*38/max)).join(' '));line.setAttribute('fill','none');line.setAttribute('stroke','currentColor');svg.append(line);this.q(n?'spark-ul':'spark-dl').replaceChildren(svg);
+   line.setAttribute('points',values.map((v,i)=>(i*240/Math.max(1,values.length-1))+','+(39-v*38/max)).join(' '));line.setAttribute('fill','none');line.setAttribute('stroke','currentColor');svg.append(line);
+   this.paintField(chart,rate[key],()=>this.q(chart).replaceChildren(svg));
   });
-  if(cpu!=null){this.set('cpu',cpu.toFixed(1)+'%');this.q('cpu-bar').style.width=cpu+'%';}
+  this.paintCpu(cpu);
  },
  paintFrequency(cpu){
   const policies=(cpu?.freqs||[]).filter(f=>Number.isFinite(f.cur)&&f.cur>0);
-  this.q('cpu-freq').replaceChildren(...(policies.length?policies:[{}]).map(f=>{
+  this.paintField('freqs',policies.length?policies[0].cur:null,()=>this.q('cpu-freq').replaceChildren(...(policies.length?policies:[{}]).map(f=>{
    const max=Number.isFinite(f.max)&&f.max>0?f.max:null;
    const value=f.cur?Math.round(f.cur/1000)+(max?' / '+Math.round(max/1000):'')+' MHz':'--';
    return E('div',{'class':'mud-frequency'},[
@@ -270,7 +350,7 @@ return view.extend({
     E('div',{'class':'mud-meter'},E('i',{style:'width:'+(max?Math.min(100,f.cur/max*100):0)+'%'})),
     E('span',{},value)
    ]);
-  }));
+  })));
  },
  paintCell(data){
   const cell=this.stock?.cell, current=stockCells.current(cell);
@@ -284,66 +364,119 @@ return view.extend({
   const rat=hasNR?(cell.lte?.serving||act===13?'5G NSA':'5G SA'):act===13?'5G NSA':
    [11,18,19].includes(act)?'5G SA':cell?.lte?.serving||[7,10].includes(act)?'4G':
    cell?.health?.reason==='radio_switching'?'正在切换网络':cell?.cfun===0?'射频已关闭':'正在注册';
-  this.q('rat').firstChild.nodeValue=rat;this.q('rat').style.color=color;
-  [...this.q('bars').children].forEach((el,i)=>el.classList.toggle('on',score!=null&&i<Math.round(score/2)));
-  this.set('op',text(data.modem?.operator)+(score==null?'':' · 信号 '+label+' '+score.toFixed(1)+' 分'));
-  this.set('cellline',serving?bandLabel(serving)+' · PCI '+text(serving.pci)+' · ARFCN '+text(serving.arfcn):(data.network?.up?'小区数据更新中':'蜂窝未连接'));
-  this.q('rsrp').replaceChildren(document.createTextNode(Number.isFinite(sig.rsrp)?sig.rsrp.toFixed(1):'未获取'),E('small',{},Number.isFinite(sig.rsrp)?' dBm':''));this.q('rsrp').style.color=color;
-  this.q('metric-chips').replaceChildren(...[['',label],['RSRQ',sig.rsrq],['SINR',sig.sinr]].map(([k,v])=>E('span',{'class':'mud-tag'},k+' '+text(v))));
-  this.q('radio-metrics').replaceChildren(...(rows.length?rows:[{}]).flatMap(r=>{
+  this.paintField('rat',rat,()=>{
+   this.q('rat').firstChild.nodeValue=rat;this.q('rat').style.color=color;
+   [...(this.q('bars')?.children||[])].forEach((el,i)=>el.classList.toggle('on',score!=null&&i<Math.round(score/2)));
+  });
+  this.set('op',data.modem?.operator?(data.modem.operator+(score==null?'':' · 信号 '+label+' '+score.toFixed(1)+' 分')):null);
+  this.set('cellline',serving?bandLabel(serving)+' · PCI '+text(serving.pci)+' · ARFCN '+text(serving.arfcn):
+   data.network?.up===false||data.network?.up===0?'蜂窝未连接':'小区数据更新中');
+  this.paintField('rsrp',sig.rsrp,()=>{
+   this.q('rsrp').replaceChildren(document.createTextNode(Number.isFinite(sig.rsrp)?sig.rsrp.toFixed(1):'未获取'),E('small',{},Number.isFinite(sig.rsrp)?' dBm':''));
+   this.q('rsrp').style.color=color;
+  });
+  this.paintField('metric-chips',sig.rsrp,()=>this.q('metric-chips').replaceChildren(
+   ...[['',label],['RSRQ',sig.rsrq],['SINR',sig.sinr]].map(([k,v])=>E('span',{'class':'mud-tag'},k+' '+text(v)))));
+  const metrics=rows.some(r=>r.dl_mcs!=null||r.ul_mcs!=null)||cell?.nr?.dl_mcs!=null||cell?.nr?.ul_mcs!=null;
+  this.paintField('radio-metrics',metrics?'metrics':null,()=>{
+   this.q('radio-metrics').replaceChildren(...(rows.length?rows:[{}]).flatMap(r=>{
    const pcc=r.type==='NR PCC', metric=pcc?cell.nr:r;
    const modulation=pcc?nrModulation(metric?.dl_mcs)+' / '+nrModulation(metric?.ul_mcs):
     this.pair(r.dl_modulation_code,r.ul_modulation_code)+(r.type?'（原始编码）':'');
    return [['调制方式 下/上',modulation],['MCS 下/上',this.pair(metric?.dl_mcs,metric?.ul_mcs)]].map(([key,val])=>
     E('div',{'class':'mud-r'},[E('span',{'class':'mud-k'},(r.type?r.type+' ':'')+key),E('span',{'class':'mud-v'},val)]));
-  }));
-  if(hasNR)this.q('radio-metrics').appendChild(E('div',{'class':'mud-r'},[E('span',{'class':'mud-k'},'NR BLER 下/上'),E('span',{'class':'mud-v',title:'模组报告的BLER原始值'},this.pair(radio?.bler?.nr?.dl_raw,radio?.bler?.nr?.ul_raw))]));
+   }));
+   if(hasNR)this.q('radio-metrics').appendChild(E('div',{'class':'mud-r'},[E('span',{'class':'mud-k'},'NR BLER 下/上'),E('span',{'class':'mud-v',title:'模组报告的BLER原始值'},this.pair(radio?.bler?.nr?.dl_raw,radio?.bler?.nr?.ul_raw))]));
+  });
   const qos=cell?.qos;
   this.set('qci',qos?.qci??'--');
   this.q('qci').title=qos?.cid!=null?'CID '+qos.cid+' · '+(qos.apn||''):'当前数据承载没有返回可确认的 QoS 等级';
-  this.set('reg',cell?.health?.registered?'已注册':cell?'未注册':'--');
-  this.setMarkup(this.cellTable,stockDashboard.currentCellRows(current));
+  this.set('reg',cell?.health?.registered?'已注册':cell?.health?.alive?'未注册':'--');
+  this.paintField('neigh',current.length||(Array.isArray(cell?.current_cells)&&!cell.display_only?'cells':null),()=>this.setMarkup(this.cellTable,stockDashboard.currentCellRows(current)));
  },
  paint(data){
-  const systemCpu=C.cpu(this.systemTicks,data.cpu_ticks);this.systemTicks=data.cpu_ticks;
-  if(systemCpu!=null){this.set('cpu',systemCpu.toFixed(1)+'%');this.q('cpu-bar').style.width=systemCpu+'%';}
-  this.set('slot','当前槽位：'+(['A','B'].includes(data.current_slot)?data.current_slot+'槽':'未获取'));
-  this.data=data;const m=data.modem||{},n=data.network||{},radio=data.radio_details?.parsed;
-  const carriers=radio?.carriers||[],primary=carriers.find(x=>x.type==='NR PCC')||carriers[0];
-  this.set('host',data.hostname||'OpenWrt');this.set('uptime','已运行 '+C.elapsed(data.uptime));this.q('dot').classList.toggle('on',!!n.up);
-  this.paintCell(data);
-  this.set('bw',primary?.dl_bandwidth_mhz!=null && primary.dl_bandwidth_mhz===primary.ul_bandwidth_mhz?primary.dl_bandwidth_mhz+' MHz':this.pair(primary?.dl_bandwidth_mhz,primary?.ul_bandwidth_mhz,' MHz'));
-  const traffic=data.traffic;
-  ['rx','tx'].forEach(k=>this.set(k,M.fmtTrafficBytes(traffic?.totals?.[k])));
+  const stock=this.stock,info=stock?.status?.info,wan=info?.wan,cell=stock?.cell;
+  const n=data.network||{},fanout=stock?.wireless?.wifi;
+  const plmn=cell?.operator?.plmn||data.modem?.plmn;
+  const m={...data.modem,plmn,operator:(plmn&&stockDashboard.PLMN_CN[plmn])||data.modem?.operator||plmn,
+   radio:cell?.cfun==null?data.modem?.radio:cell.cfun===0?'STATE_OFF':'STATE_ON'};
+  const wireless=fanout?.available?fanout.radios||[]:data.wireless||[];
+  const wifiUp=fanout?.available?!!fanout.up:wireless.some(w=>w.up);
+  const wanUp=wan?.up??n.up;
+  this.data={...data,modem:m,network:{...n,up:wanUp},wifiUp};
+  this.set('slot',['A','B'].includes(data.current_slot)?'当前槽位：'+data.current_slot+'槽':null);
+  this.set('host',stock?.host||data.hostname||'OpenWrt');
+  const uptime=stock?.uptime??data.uptime;
+  this.set('uptime',uptime==null?null:'已运行 '+C.elapsed(uptime));
+  this.paintField('dot',wanUp,()=>this.q('dot').classList.toggle('on',!!wanUp));
+  this.paintCell(this.data);
+  const radio=data.radio_details?.parsed,carriers=radio?.carriers||[];
+  const primary=carriers.find(x=>x.type==='NR PCC')||carriers[0];
+  const width=cell?.ca?.dl_total_mhz??cell?.nr?.bw_mhz;
+  const servingRat=cell?.nr?.serving?'nr':cell?.lte?.serving?'lte':null;
+  const sameRat=servingRat?primary?.rat===servingRat:!cell;
+  const carrierWidth=sameRat?primary?.dl_bandwidth_mhz:null;
+  this.set('bw',width!=null?width+' MHz':carrierWidth!=null && carrierWidth===primary.ul_bandwidth_mhz?carrierWidth+' MHz':this.pair(carrierWidth,sameRat?primary?.ul_bandwidth_mhz:null,' MHz'));
+  const traffic=data.traffic,net=info?.net?.mobile||info?.net?.sipa_eth0;
+  ['rx','tx'].forEach(k=>this.set(k,M.fmtTrafficBytes(traffic?.totals?.[k]??net?.[k])));
   this.set('tr-day',traffic?.clock_ok?M.fmtTrafficBytes(traffic.today_used):null);
   this.set('tr-month',traffic?.clock_ok?M.fmtTrafficBytes(traffic.month_used):null);
   this.set('tr-left',!traffic?.clock_ok?null:traffic.remaining==null?'不限量':M.fmtTrafficBytes(traffic.remaining));
   const trafficAge=Date.now()/1000-traffic?.updated_at;
-  this.q('traffic-warning').textContent=!traffic?'流量统计服务尚未就绪':traffic.storage_error?'统计保存失败，请检查可写存储':!traffic.clock_ok?'系统时间未同步，今日和月度数据尚不能归档':!(trafficAge>=0&&trafficAge<30)?'流量统计暂未更新，当前显示上次记录':!traffic.available?'蜂窝统计网卡暂不可用，保留已记录用量':'';
-  this.set('ip',address(n['ipv4-address'])+' / '+(data.ipv6_global?.join(' · ')||'未取得全球 IPv6'));
-  this.set('apn',data.apn?.apn);this.set('dns',n['dns-server']?.join(' · '));this.set('sess',C.elapsed(n.uptime));
+  this.q('traffic-warning').textContent=!traffic?'正在读取流量账本':traffic.storage_error?'统计保存失败，请检查可写存储':!traffic.clock_ok?'系统时间未同步，今日和月度数据尚不能归档':!(trafficAge>=0&&trafficAge<30)?'流量统计暂未更新，当前显示上次记录':!traffic.available?'蜂窝统计网卡暂不可用，保留已记录用量':'';
+  this.set('ip',(wan?[wan.ip4,wan.ip6]:[address(n['ipv4-address']),data.ipv6_global?.join(' · ')]).filter(Boolean).join(' / ')||null);
+  this.set('apn',wan?.apn??data.apn?.apn);this.set('dns',wan?wan.dns:n['dns-server']?.join(' · '));
+  this.set('sess',C.elapsed(wan?wan.uptime:n.uptime));
   this.set('roaming',m.roaming);
-  const ambr=radio?.ambr?.network;this.set('ambr',(ambr?.dl?.bps==null?'未获取':C.value(ambr.dl.bps/1e6,' Mbps'))+' / '+(ambr?.ul?.bps==null?'未获取':C.value(ambr.ul.bps/1e6,' Mbps')));
-  this.q('lteanchor').replaceChildren(...carriers.filter(r=>r.rat==='lte').map(r=>E('div',{'class':'mud-r'},[E('span',{'class':'mud-k'},'LTE 链路'),E('span',{'class':'mud-v'},'B'+r.band+' · PCI '+r.pci+' · EARFCN '+r.arfcn)])));
-  const memory=data.memory||{},storage=data.storage||{};
-  this.set('ram',C.value(memory.percent?.toFixed(1),'%'));this.set('ram-sub','共 '+C.bytes(memory.total)+' · 余 '+C.bytes(memory.available));this.q('ram-bar').style.width=(memory.percent||0)+'%';
-  this.set('disk',C.value(storage.percent,'%'));this.q('disk-bar').style.width=(storage.percent||0)+'%';
-  const temps=data.temperatures||[],pick=rx=>temps.filter(t=>rx.test(t.label||t.name)).map(t=>t.celsius).filter(Number.isFinite);
-  const group=(name,values)=>E('span',{style:'color:#c28d20;background:transparent;padding:2px 5px'},name+' '+(values.length?Math.max(...values).toFixed(1)+'°C':'未获取'));
-  this.q('temps').replaceChildren(group('SoC',pick(/^soc_max$/i)),group('CPU',pick(/^cpu_/i)),group('WiFi',pick(/^mt(?:76|79)[a-z0-9_.-]*/i)),group('调制解调器',pick(/^md[0-9]+$/i)));
-  const wireless=data.wireless||[],preferred=wireless.find(w=>w.frequency>=4900&&w.frequency<5925)||wireless[0],unique=key=>[...new Set(wireless.map(w=>w[key]).filter(v=>v!=null&&v!==''))].join(' · ');
-  this.set('ssid',unique('ssid'));this.set('chan',preferred?text(preferred.channel)+' ('+(preferred.frequency>=4900?'5 GHz':'2.4 GHz')+(preferred.width?'-'+preferred.width:'')+')':null);
-  this.set('wenc',preferred?.encryption);this.set('whid',preferred?(preferred.hidden?'是':'否'):null);this.set('wcountry',preferred?.country?.toLowerCase());
-  this.set('whostapd',wireless.length?wireless.some(w=>w.up)?'运行中':'未运行':null);
-  this.set('conntrack',this.pair(data.conntrack?.count,data.conntrack?.maximum));this.set('lanip',address(data.lan?.['ipv4-address']));
-  this.set('fwos',data.release?.match(/DISTRIB_DESCRIPTION=['"]([^'"]+)/)?.[1]||data.release);this.set('model',data.model);this.set('modem',m.updated?'在线':'未取得状态');this.set('carr',m.operator);this.set('plmn',m.plmn);
+  const qos=cell?.qos,ambr=radio?.ambr?.network;
+  const dl=qos?.dl??(ambr?.dl?.bps==null?null:ambr.dl.bps/1e6);
+  const ul=qos?.ul??(ambr?.ul?.bps==null?null:ambr.ul.bps/1e6);
+  this.set('ambr',this.pair(dl,ul,' Mbps'));
+  const lte=cell?.lte;
+  const anchors=lte?.band?[{band:lte.band,pci:lte.pci,arfcn:lte.earfcn}]:carriers.filter(r=>r.rat==='lte');
+  this.paintField('lteanchor',anchors.length||null,()=>this.q('lteanchor').replaceChildren(...anchors.map(r=>E('div',{'class':'mud-r'},[
+   E('span',{'class':'mud-k'},'LTE 链路'),E('span',{'class':'mud-v'},'B'+r.band+' · PCI '+text(r.pci)+' · EARFCN '+text(r.arfcn))
+  ]))));
+  const mem=stock?.system?.mem,disk=stock?.system?.storage;
+  const total=mem?.total_kb>0?mem.total_kb*1024:data.memory?.total;
+  const available=mem?.avail_kb!=null?mem.avail_kb*1024:data.memory?.available;
+  const ramPct=(available==null?null:percentage(total-available,total))??data.memory?.percent;
+  const diskPct=percentage(disk?.used_kb,disk?.total_kb)??data.storage?.percent;
+  this.set('ram',C.value(ramPct?.toFixed(1),'%'));this.set('ram-sub',total==null?null:'共 '+C.bytes(total)+' · 余 '+C.bytes(available));
+  this.set('disk',C.value(diskPct==null?null:Math.round(diskPct),'%'));
+  for(const [id,value] of [['ram-bar',ramPct],['disk-bar',diskPct]])
+   this.paintField(id,value,()=>{this.q(id).style.width=(value||0)+'%';});
+  const temperatures=data.temperatures||[];
+  const groups=[
+   ['SoC','hottest',/^soc_max$/i],['CPU','cpu',/^cpu_/i],
+   ['WiFi','wifi',/^mt(?:76|79)[a-z0-9_.-]*/i],['调制解调器','modem',/^md[0-9]+$/i]
+  ].map(([label,key,pattern])=>{
+   const observed=temperatures.filter(t=>pattern.test(t.label||t.name)).map(t=>t.celsius).filter(Number.isFinite);
+   const value=observed.length?Math.max(...observed):key!=='hottest'&&info?.temps?.[key]!=null?Number(info.temps[key]):null;
+   return [label,Number.isFinite(value)?value:null];
+  });
+  this.paintField('temps',groups.some(([,v])=>v!=null)?'temperatures':null,()=>this.q('temps').replaceChildren(...groups.map(([label,value])=>
+   E('span',{style:'color:#c28d20;background:transparent;padding:2px 5px'},label+' '+(value==null?'未获取':value.toFixed(1)+'°C')))));
+  const is5=w=>w?.band==='5 GHz'||w?.band==='5g'||(w?.frequency>=4900&&w?.frequency<5925);
+  const preferred=wireless.find(is5)||wireless[0];
+  const widthMHz=preferred?.operating_width_mhz;
+  const mode=widthMHz?widthMHz+' MHz':preferred?.width;
+  this.set('ssid',[...new Set(wireless.map(w=>w.ssid).filter(Boolean))].join(' · '));
+  this.set('chan',preferred?.channel?preferred.channel+' ('+(is5(preferred)?'5 GHz':'2.4 GHz')+(mode?'-'+mode:'')+')':null);
+  this.set('wenc',preferred?.enc??preferred?.encryption);this.set('whid',preferred?(preferred.hidden?'是':'否'):null);this.set('wcountry',preferred?.country?.toLowerCase());
+  this.set('whostapd',fanout?.available||wireless.length?(wifiUp?'运行中':'未运行'):null);
+  const connections=stock?.connections;
+  this.set('conntrack',this.pair(connections?.count??data.conntrack?.count,connections?.max??data.conntrack?.maximum));
+  this.set('lanip',info?.lan?.ip??address(data.lan?.['ipv4-address']));
+  this.set('fwos',info?.fw??(data.release?.match(/DISTRIB_DESCRIPTION=['"]([^'"]+)/)?.[1]||data.release));
+  this.set('model',data.model||info?.model);this.set('modem',m.updated||cell?.health?.alive?'在线':null);this.set('carr',m.operator);this.set('plmn',m.plmn);
   this.paintIdentity();
   const requestAge=Date.now()/1000-data.radio_request?.updated,readExpired=data.radio_request?.status==='reading' && !(requestAge>=0 && requestAge<130);
   this.q('slow-progress').textContent=(readExpired?'后台读取未完成':data.radio_request?.message) || (data.initializing?'后台正在采集状态':data.collector_stale?'后台采集暂未更新，当前显示缓存数据':'');
   this.q('btn-modem').disabled=data.modem_restart==='running';
   if(data.modem_restart==='failed')this.q('slow-progress').textContent='模组协议栈重启失败，请查看模组重启日志';
   if(data.radio_details?.stale || data.cells?.stale)this.q('slow-progress').textContent+=' · 显示上次有效数据，后台继续更新';
-  this.q('btn-data').classList.toggle('on',!!n.up);this.q('btn-radio').classList.toggle('on',/STATE_ON/.test(m.radio||''));this.q('btn-wifi').classList.toggle('on',wireless.some(w=>w.up));
+  this.q('btn-data').classList.toggle('on',!!wanUp);this.q('btn-radio').classList.toggle('on',/STATE_ON/.test(m.radio||''));this.q('btn-wifi').classList.toggle('on',wifiUp);
  },
  setMarkup(node,markup){
   if(node._fhdHtml!==markup){node.innerHTML=markup;node._fhdHtml=markup;}
@@ -353,28 +486,30 @@ return view.extend({
   else this.paintClients(sharedWireless.cached());
   const lan=stock?.lan;
   this.set('wleases',lan?.leases==null?'--':lan.leases+' 条');
-  this.setMarkup(this.q('leases'),stockDashboard.dhcpLeaseRows(lan));
+  this.paintField('leases',lan?'leases':null,()=>this.setMarkup(this.q('leases'),stockDashboard.dhcpLeaseRows(lan)));
  },
  paintClients(frame){
   let wifi=frame?.wifi;
   if(wifi?.boot_id&&this.stock?.boot_id&&wifi.boot_id!==this.stock.boot_id)wifi=null;
   this.set('wcl',wifi?.clients_n==null?'正在更新':wifi.clients_n+' 台');
-  this.setMarkup(this.q('clist'),stockDashboard.wifiClientRows(wifi));
+  if(wifi?.confirmed_off)this.display.clear.wifi=true;
+  this.paintField('clist',wifi?.clients_n,()=>this.setMarkup(this.q('clist'),stockDashboard.wifiClientRows(wifi)));
  },
  paintIdentity(){
   const m=this.identity||this.data.modem||{};
-  for(const [id,key] of [['imei','imei'],['imsi','imsi'],['iccid','iccid']])this.set(id,m[key]);
-  this.set('fwmodel',this.data.modem?.model);this.set('fw',this.data.modem?.firmware);
+  const ident=this.stock?.cell?.ident;
+  for(const id of ['imei','imsi','iccid'])this.set(id,m[id]??masked(ident?.[id]));
+  this.set('fwmodel',this.data.modem?.model??ident?.model);this.set('fw',this.data.modem?.firmware??ident?.fw);
  },
  wire(){
   const confirm=(button,title,body,invoke)=>{button.onclick=async()=>{
    if(this.pending)return;this.pending=true;
-   try{if(this.disposed||!await M.confirmBox(title,body)||this.disposed)return;M.busy(button,true);const r=await invoke();if(r?.code||r?.ok===0)throw Error(r.error||r.output||'操作失败');M.toast(r.output||'请求已提交，请确认实际状态');await this.refresh();}
+   try{if(this.disposed||!await M.confirmBox(title,body)||this.disposed)return;M.busy(button,true);const r=await invoke();if(r?.code||r?.ok===0)throw Error(r.error||r.output||'操作失败');M.toast(r.output||'请求已提交，请确认实际状态');await this.refresh(true);}
    catch(e){M.toast(e.message,{type:'error'});}finally{this.pending=false;M.busy(button,false);}
   };};
   confirm(this.q('btn-data'),'切换数据连接','蜂窝连接会短暂中断。',()=>this.data.network?.up?C.disconnect():C.connect());
   confirm(this.q('btn-radio'),'切换蜂窝射频','关闭射频后无法收发短信或使用蜂窝网络。',()=>C.setRadio(!/STATE_ON/.test(this.data.modem?.radio||'')));
-  confirm(this.q('btn-wifi'),'切换 Wi-Fi 热点','关闭后无线客户端会断开，需重新连接才能管理设备。',()=>action((this.data.wireless||[]).some(w=>w.up)?'wifi_off':'wifi_on'));
+  confirm(this.q('btn-wifi'),'切换 Wi-Fi 热点','关闭后无线客户端会断开，需重新连接才能管理设备。',()=>action(this.data.wifiUp?'wifi_off':'wifi_on'));
   confirm(this.q('btn-reboot'),'重启设备','所有连接会断开，请等待设备重新启动。',()=>action('reboot'));
   confirm(this.q('btn-modem'),'重启调制解调器','将重新启动模组无线协议栈并重建蜂窝连接，期间蜂窝网络会中断。WiFi保持开启。',()=>action('modem_restart'));
   this.q('reveal').onclick=async()=>{if(this.identityBusy)return;this.identityBusy=true;

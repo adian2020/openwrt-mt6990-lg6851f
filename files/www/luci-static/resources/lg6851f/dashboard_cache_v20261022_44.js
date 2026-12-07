@@ -7,10 +7,10 @@ var KEY='lg6851f.dashboard.display.v1', LIMIT=262144, RADIO_MAX_AGE=45000;
 var groups={
  signal:'rat bars op rsrp metric-chips',
  cell:'cellline radio-metrics lteanchor bw ca qci ambr reg',
- traffic:'dl ul rx tx spark-dl spark-ul',
- network:'ip apn sess dns lanip leases wleases carr plmn',
- system:'host uptime dot temps cpu cpu-bar ram ram-bar ram-sub disk disk-bar freqs ppe connections batt batt-l batt-kpi model fwos modem fwmodel fw',
- wifi:'ssid5 ssid24 chan5 chan24 txpower5 txpower24 wenc whid wcountry wcl clist',
+ traffic:'dl ul rx tx spark-dl spark-ul tr-day tr-month tr-left',
+ network:'ip apn sess dns lanip leases wleases carr plmn roaming',
+ system:'host uptime dot temps cpu cpu-bar ram ram-bar ram-sub disk disk-bar freqs ppe connections batt batt-l batt-kpi model fwos modem fwmodel fw slot',
+ wifi:'ssid5 ssid24 chan5 chan24 txpower5 txpower24 wenc whid wcountry wcl clist ssid chan whostapd',
  identity:'imei imsi iccid', power:'plug-power'
 };
 var groupOf=Object.create(null);Object.keys(groups).forEach(function(g){groups[g].split(' ').forEach(function(id){groupOf[id]=g;});});
@@ -26,7 +26,7 @@ function serial(node,budget){
  var out={n:node.tagName.toUpperCase(),a:{},s:{},c:[]};
  Array.prototype.forEach.call(node.attributes||[],function(a){if(attrs.test(a.name))out.a[a.name]=a.value.slice(0,2048);});
  // Only the hero's fixed bar identifier is needed inside a cached subtree.
- if(node.id==='fhd-bars')out.a.id='fhd-bars';
+ if(node.id==='fhd-bars'||node.id==='mud-bars')out.a.id=node.id;
  styles.forEach(function(k){var v=node.style.getPropertyValue(k);if(v&&!/url\s*\(|expression|@import/i.test(v))out.s[k]=v;});
  Array.prototype.forEach.call(node.childNodes||[],function(c){var item=serial(c,budget);if(item)out.c.push(item);});
  return out;
@@ -36,34 +36,53 @@ function material(item,budget){
  if(typeof item.t==='string')return document.createTextNode(item.t.slice(0,8192));
  if(!tags.test(item.n||''))return null;
  var el=svgTags.test(item.n)?document.createElementNS('http://www.w3.org/2000/svg',item.n.toLowerCase()):document.createElement(item.n.toLowerCase());
- Object.keys(item.a||{}).forEach(function(k){var value=String(item.a[k]);if((attrs.test(k)||(k==='id'&&value==='fhd-bars'))&&!/url\s*\(|javascript:/i.test(value))el.setAttribute(k,value.slice(0,2048));});
+ Object.keys(item.a||{}).forEach(function(k){var value=String(item.a[k]);if((attrs.test(k)||(k==='id'&&/^(fhd|mud)-bars$/.test(value)))&&!/url\s*\(|javascript:/i.test(value))el.setAttribute(k,value.slice(0,2048));});
  styles.forEach(function(k){var v=item.s&&item.s[k];if(typeof v==='string'&&!/url\s*\(|expression|@import/i.test(v))el.style.setProperty(k,v);});
  (Array.isArray(item.c)?item.c:[]).slice(0,1000).forEach(function(child){var n=material(child,budget);if(n)el.appendChild(n);});
  return el;
 }
-function Cache(root){
- this.root=root;this.items=Object.create(null);this.pending={};this.missing={};this.stamps={};this.clear={};this.scope={};this.signalFallback=false;this.dirty=false;this.lastWrite=0;this.dead=false;
- try{var raw=localStorage.getItem(KEY);if(raw&&raw.length<=LIMIT){var saved=JSON.parse(raw);if(saved&&saved.version===1){
+function readSaved(options){
+ try{
+  var raw=localStorage.getItem(options.key||KEY),legacy=false;
+  if(!raw&&options.legacy){raw=localStorage.getItem(KEY);legacy=true;}
+  if(!raw||raw.length>LIMIT)return null;
+  var saved=JSON.parse(raw);
+  if(saved?.version!==1)return null;
+  if(legacy){
+   var items={};
+   options.legacy.forEach(function(id){if(saved.items?.[id])items[id]=saved.items[id];});
+   saved.items=items;
+  }
+  return saved;
+ }catch(e){return null;}
+}
+function Cache(root,options){
+ this.root=root;this.options=options||{};this.items=Object.create(null);this.pending={};this.missing={};this.stamps={};this.clear={};this.scope={};this.signalFallback=false;this.dirty=false;this.lastWrite=0;this.dead=false;
+ var saved=readSaved(this.options);
+ if(saved){
   var scope=saved.scope;
   if(scope&&typeof scope==='object'&&!Array.isArray(scope)){
    ['device','sim','wifiSample','radioEpoch','radioRat'].forEach(function(k){if(typeof scope[k]==='string'||typeof scope[k]==='number')this.scope[k]=scope[k];},this);
    this.scope.temps={};['CPU','蜂窝模组','WIFI温度'].forEach(function(k){var r=scope.temps?.[k];if(r&&Number.isFinite(r.value)&&r.value>=-50&&r.value<=200&&Number.isFinite(r.at)&&r.at>0&&r.at<=Date.now()+60000)this.scope.temps[k]=r;},this);
   }
   Object.keys(saved.items||{}).forEach(function(id){var r=saved.items[id];if(groupOf[id]&&r&&Number.isFinite(r.at)&&r.at>0&&r.at<=Date.now()+60000&&r.tree&&(!isRadio(id)||(this.scope.radioEpoch&&Date.now()-r.at<=RADIO_MAX_AGE)))this.items[id]=r;},this);
- }}}catch(e){}
+ }
  Object.keys(this.items).forEach(function(id){this.restore(id);this.pending[id]=true;},this);
  // One fallback source per entry: keep the restored hero until a current
  // sample replaces it, rather than stepping through another retained cache.
  this.browserSignal=!!this.items.rsrp&&/-?\d+(?:\.\d+)?/.test(this.node('rsrp')?.textContent||'');
  this.holdSignal=this.browserSignal;
 }
-Cache.prototype.node=function(id){return this.root.querySelector('#fhd-'+id);};
+Cache.prototype.node=function(id){return this.root.querySelector('#'+(this.options.ids?.[id]||((this.options.prefix||'fhd-')+id)));};
 Cache.prototype.restore=function(id){
  var e=this.node(id),r=this.items[id];if(!e||!r)return;
  var tree=material(r.tree,{n:1200});if(!tree)return;
  while(e.firstChild)e.removeChild(e.firstChild);
  while(tree.firstChild)e.appendChild(tree.firstChild);
- if(tree.className)e.className=tree.className;
+ if(id==='rat'&&this.options.prefix){
+  var bars=e.querySelector('#fhd-bars,#mud-bars');if(bars)bars.id=this.options.prefix+'bars';
+ }
+ if(tree.className&&!this.options.preserveClass)e.className=tree.className;
  if(id==='plug-power')e.hidden=false;
  styles.forEach(function(k){e.style.setProperty(k,tree.style.getPropertyValue(k));});
  delete e._fhdHtml;
@@ -73,7 +92,7 @@ Cache.prototype.allowed=function(id,value){
  if(this.holdSignal&&isRadio(id))return false;
  if(this.clear[groupOf[id]]){this.missing[id]=false;return true;}
  var plain=value==null?'':String(value).replace(/<[^>]*>/g,'').trim();
- var missing=!plain||/^--(?:\s*\/\s*--)*$/.test(plain);
+ var missing=!plain||/^--(?:\s*\/\s*--)*$/.test(plain)||!!this.options.missing?.(id,plain);
  if(id==='cellline'&&!this.cell?.nr?.band&&!this.cell?.lte?.band)missing=true;
  if(id==='temps'&&this.info&&!['cpu','modem','wifi'].some(function(k){return this.info.temps?.[k]!=null&&Number.isFinite(Number(this.info.temps[k]));},this))missing=true;
  if(id==='radio-metrics'&&!['nr','lte'].some(function(k){return this.cell?.[k]?.dl_mcs!=null||this.cell?.[k]?.ul_mcs!=null;},this))missing=true;
@@ -95,6 +114,10 @@ Cache.prototype.remember=function(id){
  }
  this.items[id]={at:at,tree:tree};this.pending[id]=false;this.dirty=true;
  if(!this.saveTimer&&!this.dead)this.saveTimer=setTimeout(function(){this.saveTimer=null;this.flush();}.bind(this),Math.max(1000,15000-(Date.now()-this.lastWrite)));
+};
+Cache.prototype.forget=function(id){
+ if(this.items[id])this.dirty=true;
+ delete this.items[id];delete this.pending[id];delete this.missing[id];
 };
 Cache.prototype.radioExpired=function(){
  var signal=this.items.rsrp||this.items.rat;
@@ -124,7 +147,7 @@ Cache.prototype.context=function(cell,info){
   var slow=Number(cell.metadata_ts||cell.ts),server=Number(info?.ts);
   this.stamps.cell=slow>0&&server>=slow?now-(server-slow)*1000:now;
   if(confirmed){
-   Object.keys(groupOf).filter(isRadio).forEach(function(id){delete this.items[id];delete this.pending[id];},this);
+   Object.keys(groupOf).filter(isRadio).forEach(this.forget,this);
    this.dirty=true;
   }
  }
@@ -156,19 +179,18 @@ Cache.prototype.paintNotes=function(){
 Cache.prototype.start=function(){this.paintNotes();};
 Cache.prototype.flush=function(){
  if(!this.dirty)return;
- try{var text=JSON.stringify({version:1,scope:this.scope||{},items:this.items});if(text.length<=LIMIT)localStorage.setItem(KEY,text);this.dirty=false;this.lastWrite=Date.now();}catch(e){}
+ try{var text=JSON.stringify({version:1,scope:this.scope||{},items:this.items});if(text.length<=LIMIT)localStorage.setItem(this.options.key||KEY,text);this.dirty=false;this.lastWrite=Date.now();}catch(e){}
 };
 Cache.prototype.destroy=function(){this.dead=true;clearTimeout(this.ageTimer);clearTimeout(this.saveTimer);this.flush();};
 
 // A cold browser must obtain the device display frame before rendering an
 // empty dashboard. Inspect storage only; no RPC, DOM or persistence here.
-function hasStoredDisplay(){
+function hasStoredDisplay(options){
  try{
-  var raw=localStorage.getItem(KEY);if(!raw||raw.length>LIMIT)return false;
-  var saved=JSON.parse(raw);if(saved?.version!==1)return false;
+  var saved=readSaved(options||{});if(!saved)return false;
   return Object.keys(saved.items||{}).some(function(id){
    var r=saved.items[id];return !!(groupOf[id]&&r&&Number.isFinite(r.at)&&r.at>0&&r.at<=Date.now()+60000&&r.tree&&tags.test(r.tree.n||'')&&Array.isArray(r.tree.c)&&r.tree.c.length);
   });
  }catch(e){return false;}
 }
-return baseclass.extend({create:function(root){return new Cache(root);},hasStoredDisplay:hasStoredDisplay});
+return baseclass.extend({create:function(root,options){return new Cache(root,options);},hasStoredDisplay:hasStoredDisplay});
