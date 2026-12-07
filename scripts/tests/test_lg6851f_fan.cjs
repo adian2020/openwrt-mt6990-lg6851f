@@ -14,7 +14,7 @@ for(const m of po.matchAll(/^msgid (".*")\nmsgstr (".*")/gm))translations[JSON.p
    const page=await browser.newPage({viewport:{width,height:1000}}),errors=[];
    page.on('pageerror',e=>errors.push(e.message));
    await page.setContent(`<html data-darkmode="${theme==='dark'}"><meta name="viewport" content="width=device-width,initial-scale=1"><body><main class="main-right" style="padding:12px;min-width:0"></main></body></html>`);
-   await page.addStyleTag({content:fs.readFileSync(root+'/package/vendor/luci-theme-aurora/htdocs/luci-static/aurora/main.css','utf8')+`body{background:${theme==='dark'?'#161722':'#f6faff'}!important;color:${theme==='dark'?'#eee':'#252b35'}!important}*{box-sizing:border-box}`});
+   await page.addStyleTag({content:fs.readFileSync(root+'/files/www/luci-static/aurora/main.css','utf8')+`body{background:${theme==='dark'?'#161722':'#f6faff'}!important;color:${theme==='dark'?'#eee':'#252b35'}!important}*{box-sizing:border-box}`});
    await page.evaluate(({control,panel,translations,visual})=>{
     window._=s=>translations[s]||s;
     String.prototype.format=function(...args){let i=0;return this.replace(/%%|%(?:\.(\d+))?([sdf])/g,(m,p,t)=>{if(m==='%%')return '%';let v=args[i++];return t==='s'?String(v):t==='f'?Number(v).toFixed(p||0):Math.trunc(v);});};

@@ -203,6 +203,14 @@ export function popen(command,mode){let text='{}';
         self.assertEqual(value[5], 25)
         self.assertEqual(value[6], {'total': 978, 'idle': 820})
 
+    def test_rate_sample_reads_bulk_counters(self):
+        self.write('/proc/net/dev', ' ccmni20: 999 0 0 0 0 0 0 0 999 0 0 0 0 0 0 0\n'
+                                   ' ccmni2: 500 0 0 0 0 0 0 0 30 0 0 0 0 0 0 0\n')
+        self.write('/proc/uptime', '123.45 22.00')
+        self.write('/proc/sys/kernel/random/boot_id', 'test-boot')
+        result = self.run_ucode("import * as d from 'lg6851f.dashboard';printf('%J',d.rate_sample('ccmni2'));")
+        self.assertEqual((result['rx'], result['tx'], result['at'], result['boot_id']), (500, 30, 123.45, 'test-boot'))
+
     def test_global_ipv6_excludes_link_local_and_ula(self):
         value = self.run_ucode("""
             import * as d from 'lg6851f.dashboard';

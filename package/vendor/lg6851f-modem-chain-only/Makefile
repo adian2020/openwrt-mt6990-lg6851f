@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=lg6851f-modem-chain-only
 PKG_VERSION:=0.6
-PKG_RELEASE:=3
+PKG_RELEASE:=4
 
 MODEM_PROTO:=$(TOPDIR)/files/lib/netifd/proto/ql_datacall.sh
 PKG_FILE_DEPENDS:=$(MODEM_PROTO)

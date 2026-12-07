@@ -21,7 +21,7 @@ class FanStatusTest(unittest.TestCase):
 
     def test_dashboard_can_only_read_fan_status(self):
         modem=ROOT/'package/vendor/luci-app-5gmodem'
-        acl=json.loads((modem/'root/usr/share/rpcd/acl.d/luci-app-5gmodem.json').read_text())['luci-app-5gmodem']
+        acl=json.loads((ROOT/'files/usr/share/rpcd/acl.d/luci-app-5gmodem.json').read_text())['luci-app-5gmodem']
         self.assertEqual(acl['read']['ubus']['luci.pwmfan'], ['get_status'])
         self.assertNotIn('luci.pwmfan', acl['write']['ubus'])
         self.assertIn('+luci-app-pwmfan', (modem/'Makefile').read_text())

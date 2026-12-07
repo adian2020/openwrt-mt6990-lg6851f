@@ -12,12 +12,20 @@
           "get_locks",
           "get_lock_request",
           "get_controls",
-          "get_control_summary"
+          "get_control_summary",
+          "get_dashboard",
+          "get_rates",
+          "get_forward_status",
+          "traffic_get",
+          "get_sim_identity"
         ],
         "fiberhomedash": [
           "status",
           "cell_status",
           "refresh_signal"
+        ],
+        "luci.pwmfan": [
+          "get_status"
         ]
       }
     },
@@ -38,7 +46,16 @@
           "clear_cell_lock",
           "refresh_controls",
           "apply_control",
-          "set_boot_restore"
+          "set_boot_restore",
+          "get_forward_config",
+          "set_forward_config",
+          "test_forward",
+          "retry_forward",
+          "clear_forward_history",
+          "traffic_set",
+          "traffic_clear",
+          "dashboard_action",
+          "request_radio_details"
         ]
       },
       "uci": [

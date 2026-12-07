@@ -48,10 +48,6 @@ NETWORK_RUNTIME = (
 BASE_MENU = "usr/share/luci/menu.d/luci-base.json"
 NETWORK_MENU = "usr/share/luci/menu.d/zz-lg6851f-pro-network.json"
 PRO_CONTROL_RUNTIME = (
-    "etc/config/lg6851f_fan", "etc/init.d/lg6851f-fan-control",
-    "usr/sbin/lg6851f-fan-control", "usr/share/rpcd/ucode/luci.pwmfan",
-    "usr/share/rpcd/acl.d/luci-app-pwmfan.json", "usr/share/luci/menu.d/luci-app-pwmfan.json",
-    "www/luci-static/resources/view/pwmfan/control_ui_v20261026_71.js",
     "etc/config/lg6851f-cpufreq", "etc/init.d/lg6851f-cpufreq",
     "usr/sbin/lg6851f-cpu-profile", "usr/libexec/rpcd/lg6851f.cpufreq",
     "usr/share/luci/menu.d/luci-app-lg6851f-cpufreq.json",
@@ -69,9 +65,31 @@ PRO_CONTROL_RUNTIME = (
 PRO_CONTROL_SERVICES = (
     ("S18", "lg6851f_vendor_mlo_migrate"), ("S18", "lg6851f_power_tiers"),
     ("S19", "lg6851f-sta-uplink"), ("S20", "lg6851f-cpufreq"), ("K10", "lg6851f-cpufreq"),
-    ("S96", "lg6851f-fan-control"), ("K10", "lg6851f-fan-control"),
     ("S96", "lg6851f-power"), ("K10", "lg6851f-power"), ("S99", "lg6851f-wireless-warm"),
 )
+CLOUD_UI_RUNTIME = (
+    "etc/init.d/lg6851f-cellular-traffic", "etc/rc.d/K08lg6851f-cellular-traffic",
+    "etc/rc.d/S99lg6851f-cellular-traffic", "etc/init.d/lg6851f-traffic", "etc/rc.d/S96lg6851f-traffic",
+    "etc/rc.d/K01lg6851f-traffic", "etc/init.d/lg6851f-sms-forward", "etc/rc.d/S98lg6851f-sms-forward",
+    "etc/rc.d/K10lg6851f-sms-forward", "etc/init.d/lg6851f-fan-control",
+    "etc/rc.d/S96lg6851f-fan-control", "etc/rc.d/K10lg6851f-fan-control", "usr/sbin/lg6851f-fan-control",
+    "usr/share/rpcd/ucode/luci.pwmfan", "usr/share/rpcd/acl.d/luci-app-pwmfan.json",
+    "usr/share/luci/menu.d/luci-app-pwmfan.json", "usr/share/rpcd/ucode/luci.modem5g",
+    "usr/share/rpcd/acl.d/luci-app-5gmodem.json", "usr/share/luci/menu.d/luci-app-fiberhome.json",
+    "usr/share/rpcd/ucode/luci.lg6851fcell", "usr/share/rpcd/acl.d/luci-app-lg6851f-cellular.json",
+    "usr/share/luci/menu.d/luci-app-5gmodem.json", "usr/libexec/lg6851f-traffic.uc",
+    "usr/libexec/lg6851f-sms-forward.uc", "usr/libexec/lg6851f-dashboard-collect.uc",
+    "usr/libexec/lg6851f-radio-collect.uc", "usr/bin/lg6851f-dashboard-collect",
+    "usr/bin/lg6851f-radio-collect", "usr/bin/lg6851f-sms-list", "usr/bin/modem5g-sms-send",
+    "usr/bin/lg6851f-modem-restart", "usr/bin/lg6851f-modem-details", "lib/functions/lg6851f-radio.sh",
+) + tuple(f"usr/share/ucode/lg6851f/{name}.uc" for name in (
+    "dashboard", "dashboard-collect", "forward", "radio", "sms", "traffic-core", "net-counters", "cellular-engine",
+)) + tuple(f"www/luci-static/resources/{path}.js" for path in (
+    "modem5g/cellular_v3", "modem5g/cpe_v3", "modem5g/mu_v1", "modem5g/sms_mu_v1",
+    "view/modem5g/dashboard_v5", "view/modem5g/traffic_v2", "view/modem5g/forward_v2",
+    "pwmfan/visual_v1", "view/pwmfan/panel_v8", "view/pwmfan/control_v6",
+    "view/pwmfan/control_ui_v20261026_71",
+))
 STATUS_MENU = "usr/share/luci/menu.d/luci-mod-status.json"
 STATUS_ACL = "usr/share/rpcd/acl.d/luci-mod-status.json"
 SCAN_RESULTS = "usr/bin/lg6851f-scan-results"
@@ -595,7 +613,7 @@ def stage_image(args, sources, environment):
                         *PRO_CONTROL_SERVICES):
         (rc / (order + name)).symlink_to(f"../init.d/{name}")
     preferences = "etc/uci-defaults/97-lg6851f-pro-preferences"
-    managed = (*IMAGE_RUNTIME, *PRO_CONTROL_RUNTIME, NETWORK_MENU, STATUS_MENU,
+    managed = (*IMAGE_RUNTIME, *PRO_CONTROL_RUNTIME, *CLOUD_UI_RUNTIME, NETWORK_MENU, STATUS_MENU,
                STATUS_ACL, SCAN_RESULTS, preferences, UPGRADE_EXCLUDES,
                "etc/uci-defaults/97-lg6851f-owner-ssh", "usr/share/lg6851f/owner-ssh-enrollment",
                "usr/sbin/lg6851f-prepare-vendor-wireless", "etc/init.d/lg6851f-vendor618-prepare",

@@ -1093,17 +1093,17 @@ function cpu_block() {
 		if (index(trim(line), 'processor') == 0) n++;
 
 	let freqs = [];
+	let pll = intval(readstr('/sys/bus/platform/devices/100102f4.cpu-frequency/cpu_pll_cur_freq'));
 	for (let p in glob('/sys/devices/system/cpu/cpufreq/policy*')) {
+		let current = intval(readstr(p + '/cpu_pll_cur_freq')) ?? intval(readstr(p + '/cpuinfo_cur_freq'));
+		if (!(current > 0) && p == '/sys/devices/system/cpu/cpufreq/policy0') current = pll;
 		push(freqs, { cpus: readstr(p + '/related_cpus'),
-			cur: intval(readstr(p + '/cpu_pll_cur_freq')),
+			cur: current,
 			max: intval(readstr(p + '/cpuinfo_max_freq')),
 			requested: intval(readstr(p + '/scaling_cur_freq')) });
 	}
 	// This branch exposes PLL observation without a writable cpufreq policy.
-	if (!length(freqs)) {
-		let pll = intval(readstr('/sys/bus/platform/devices/100102f4.cpu-frequency/cpu_pll_cur_freq'));
-		if (pll > 0) push(freqs, { cpus: '0-3', cur: pll, max: null, requested: null });
-	}
+	if (!length(freqs) && pll > 0) push(freqs, { cpus: '0-3', cur: pll, max: null, requested: null });
 	return { n: n, valid: valid ? 1 : 0, total: valid ? total : null, idle: valid ? idle : null, sample_mono: monotonic(), freqs: freqs };
 }
 

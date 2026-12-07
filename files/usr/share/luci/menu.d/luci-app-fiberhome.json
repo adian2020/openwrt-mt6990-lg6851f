@@ -4,11 +4,12 @@
     "order": 5,
     "action": {
       "type": "view",
-      "path": "fiberhome/home_stable_v20261026_71"
+      "path": "modem5g/dashboard_v5"
     },
     "depends": {
       "acl": [
-        "luci-app-fiberhome"
+        "luci-app-fiberhome",
+        "luci-app-5gmodem"
       ]
     }
   }

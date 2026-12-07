@@ -2,14 +2,16 @@
 
 'use strict';
 
-import { popen, readfile, unlink, writefile } from 'fs';
+import { popen, readfile, unlink, writefile, open, mkdtemp, rmdir } from 'fs';
 import { cursor } from 'uci';
+import * as dashboard from 'lg6851f.dashboard';
 
 const CLI = '/usr/bin/mipc_wan_cli';
 const ATCLI = '/usr/bin/modem5g-at';
 const SMSCLI = '/usr/bin/modem5g-sms-send';
 const LOCKCLI = '/usr/bin/lg6851f-modem-lock';
 const STATE = '/tmp/lg6851f-modem-status.state';
+const FORWARDCLI = '/usr/libexec/lg6851f-sms-forward.uc';
 const LOCKSTATE = '/etc/modem5g-lock.state';
 const USER_DISABLED = '/tmp/lg6851f-modem-user-disabled';
 
@@ -215,7 +217,118 @@ function control_summary() {
   list_getter_available:false};
 }
 
+function forward_call(command, input) {
+	if (!board_ok()) return { code: 95, error: '不支持此设备' };
+	let argv=['/usr/bin/ucode',FORWARDCLI,command], directory=null, temporary=null;
+	if (input != null) {
+		directory=mkdtemp('/tmp/lg6851f-forward-edit.XXXXXX');
+		if (!directory) return { code: 5, error: '无法创建配置临时目录' };
+		temporary=directory+'/input';
+		let file=open(temporary,'wx',0o600), text=sprintf('%J',input);
+		if (!file || file.write(text)!=length(text) || !file.close()) {
+			unlink(temporary);rmdir(directory);return { code: 5, error: '无法暂存配置' };
+		}
+		push(argv,temporary);
+	}
+	let result=capture(argv,60), response;
+	if (temporary) {unlink(temporary);rmdir(directory);}
+	try {response=json(result.output);} catch(e) {response={code:result.code||5,error:'短信转发服务未返回有效结果'};}
+	return response;
+}
+function apn_values() {
+	let uci = cursor(); uci.load('network');
+	let values = uci.get_all('network', 'modem5g') || {};
+	return { proto: values.proto, apn: values.apn || '', iptype: +(values.iptype || 3),
+		auth: +(values.auth || 0), username: values.username || '', password_set: !!values.password,
+		mtu: +(values.mtu || 1500), auto_conf: +(values.auto_conf ?? 1) };
+}
+function dashboard_state() {
+ let boot=trim(readfile('/proc/sys/kernel/random/boot_id')||''), frame=null;
+ try {frame=json(readfile('/tmp/lg6851f-dashboard-v2.json')||'null');}catch(e){}
+ if(frame?.boot_id!=boot)frame=null;
+ let age=frame?.collected_at==null?null:time()-frame.collected_at;
+ if(age==null||age<0||age>=10){
+  // Redirect all worker descriptors before returning; never wait for its pipe.
+  let child=popen('/usr/bin/lg6851f-dashboard-collect >/dev/null 2>&1 </dev/null &','r');
+  child?.close?.();
+ }
+ if(!frame)frame={initializing:true,modem:{},network:{},apn:apn_values(),cached_modem_stale:true,
+  model:trim(readfile('/tmp/sysinfo/model')||''),board:trim(readfile('/tmp/sysinfo/board_name')||''),
+  collector_phase:'pending'};
+ frame.modem_restart=trim(readfile('/tmp/lg6851f-modem-restart.state')||'');
+ frame.boot_confirmation=dashboard.boot_confirmation();
+ frame.collector_age=age;frame.collector_stale=age==null||age<0||age>60;
+ try {frame.traffic=json(readfile('/var/run/lg6851f-traffic/view.json')||'null');}catch(e){frame.traffic=null;}
+ try {frame.radio_request=json(readfile('/tmp/lg6851f-radio-request.json')||'null');}catch(e){}
+ if(frame.radio_request?.boot_id!=boot)frame.radio_request=null;
+ return frame;
+}
+
+function read_json_command(argv, seconds) {
+	let result = capture(argv, seconds || 5);
+	try { return result.code == 0 ? json(result.output) : null; } catch (e) { return null; }
+}
+function traffic_call(method,args) {
+ let result=read_json_command(['/bin/ubus','-t','2','call','lg6851f.traffic',method,sprintf('%J',args||{})],3);
+ return result || {ok:0,error:'traffic_unavailable'};
+}
+
+
 const methods = {
+	dashboard_action: {args:{operation:''},call:function(req){
+		if(!board_ok())return {code:95,error:'当前设备不支持此操作'};
+		let op=req.args?.operation;
+		if(op=='modem_restart'){
+		 if(length(readfile(USER_DISABLED)||'') || cursor().get('network','modem5g','radio_enabled')=='0')return {code:16,error:'请先开启蜂窝射频'};
+		 if(trim(readfile('/tmp/lg6851f-modem-restart.state')||'')=='running' || length(readfile('/tmp/lg6851f-modem-control.active')||''))return {code:16,error:'模组重启正在执行'};
+		 let p=popen('/usr/bin/timeout -k 10 120 /usr/bin/lg6851f-modem-restart >/tmp/lg6851f-modem-restart.log 2>&1 </dev/null &','r');p?.close?.();
+		 return {code:0,output:'已提交模组协议栈重启，请等待蜂窝网络恢复'};
+		}
+		if(op=='wifi_on'||op=='wifi_off'){
+			let c=cursor(),disabled=op=='wifi_off'?'1':'0',count=0,ok=true,pending=c.changes('wireless');
+			if(pending==null)return {code:5,error:'无法读取无线配置状态'};
+			if(length(pending))return {code:16,error:'无线配置有未保存更改'};
+			c.foreach('wireless','wifi-device',s=>{
+		  if(s.type!='vendor618')return;
+		  if(!c.set('wireless',s['.name'],'disabled',disabled))ok=false;
+		  count++;
+		 });
+			if(!count||!ok||!c.commit('wireless'))return {code:5,error:'无线配置保存失败'};
+			let p=popen('(sleep 2; /sbin/wifi reload) >/dev/null 2>&1 </dev/null &','r');p?.close?.();
+			return {code:0,output:'已保存无线开关，正在应用'};
+		}
+		if(op=='reboot'||op=='poweroff'){
+			let command=op=='reboot'?'/sbin/reboot':'/sbin/poweroff';
+			let p=popen('(sleep 2; '+command+') >/dev/null 2>&1 </dev/null &','r');p?.close?.();
+			return {code:0,output:op=='reboot'?'设备即将重启':'设备即将关机'};
+		}
+		return {code:95,error:'尚无已验证的对应接口'};
+	}},
+	traffic_get: {call:function(){return traffic_call('get');}},
+	traffic_set: {args:{payload:''},call:function(req){return traffic_call('set',req.args);}},
+	traffic_clear: {args:{confirm:false},call:function(req){return traffic_call('clear',req.args);}},
+	request_radio_details: {call:function(){
+		if(!board_ok())return {code:95,error:'不支持的设备'};
+		if(!modem_settled(network_state()))return {code:11,error:'请等待蜂窝网络完成启动后再读取'};
+		let p=popen('/usr/bin/lg6851f-radio-collect >/dev/null 2>&1 </dev/null &','r');p?.close?.();
+		return {code:0,output:'已提交后台读取，请等待看板自动更新'};
+	}},
+	get_dashboard: { call: function() { return dashboard_state(); } },
+	get_rates: { call: function() { return dashboard.rate_sample(network_state()?.l3_device); } },
+	get_sim_identity: { args: { reveal: false }, call: function(req) {
+		let state = dashboard.cached();
+		return { sim: state.SIM, operator: state.OPERATOR, slots_confirmed: 1,
+			imei: req.args?.reveal ? state.IMEI : dashboard.mask(state.IMEI),
+			imsi: req.args?.reveal ? state.IMSI : dashboard.mask(state.IMSI),
+			iccid: req.args?.reveal ? state.ICCID : dashboard.mask(state.ICCID),
+			phone: req.args?.reveal ? state.PHONE : dashboard.mask(state.PHONE) };
+	} },
+	get_forward_config: { call: function() { return forward_call('get'); } },
+	get_forward_status: { call: function() { return forward_call('status'); } },
+	set_forward_config: { args: { values: {} }, call: function(req) { return forward_call('set',req.args?.values||{}); } },
+	test_forward: { call: function() { return forward_call('test'); } },
+	retry_forward: { call: function() { return forward_call('retry'); } },
+	clear_forward_history: {call:function(){return forward_call('clear');}},
  get_control_summary:{call:function(){return control_summary();}},
  set_boot_restore:{args:{enabled:false},call:function(req){let c=cursor();c.set('lg6851f_modem_lock','main','profile');c.set('lg6851f_modem_lock','main','autoapply',req.args.enabled?'1':'0');return {success:c.commit('lg6851f_modem_lock'),profile:boot_profile()};}},
  get_controls: { call: function() { return ui_state(); } },

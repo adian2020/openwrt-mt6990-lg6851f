@@ -114,4 +114,15 @@ for(let i=1;i<=130;i++)c.advance(lifetime,sample(400+i*10,110+i),stamp(2026,10,7
 check(length(keys(lifetime.days))==93 && lifetime.totals.rx==1600,'pruning retains lifetime');
 let zero=c.clear_records(lifetime,sample(2000,500),stamp(2027,3,1));
 check(zero.totals.rx==0 && zero.totals.tx==0,'confirmed clear resets lifetime');
+let legacy_date = stamp(2026, 10, 7);
+let migrated = c.import_cellular({version:1,since:stamp(2026,9,1),updated:legacy_date,
+    days: {'2026-09-30':{rx:400,tx:40},'2026-10-01':{rx:1200,tx:120}},
+    pending:{rx:15,tx:5}, adjustments:{'2026-10-01':300},
+    baseline:{...sample(3000,300), ifindex:'3'}},
+    {cycle_day:'1',cap_bytes:'50000000000'},legacy_date);
+check(migrated.totals.rx==1615 && migrated.totals.tx==165,'migrate cumulative and pending bytes');
+check(migrated.months['2026-09'].rx==400 && migrated.months['2026-10'].tx==120,'migrate calendar months');
+check(c.status(migrated,legacy_date).cycle_used==1620 && migrated.config.monthly_gb==50,'migrate quota and adjustment');
+c.advance(migrated,sample(3100,315),legacy_date+10);
+check(migrated.totals.rx==1715 && migrated.totals.tx==180 && migrated.pending_rx==0,'reuse legacy baseline without recounting');
 printf('累计流量扩展：%d 项通过\n',checks);

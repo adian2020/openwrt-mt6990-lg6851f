@@ -26,8 +26,8 @@ function atomic(path,data) {
  f.close();if(!rename(path+'.new',path))die('Cannot replace '+path);
  chmod(path,0600);
 }
-function with_lock(name,fn,wait) {
- directories();let guard=open('/tmp/lg6851fcell-'+name+'.lock','a',0600);
+function with_lock(name,fn,wait,path) {
+ directories();let guard=open(path ?? '/tmp/lg6851fcell-'+name+'.lock','a',0600);
  if(!guard || !guard.lock(wait?'x':'xn'))return {ok:0,error:'操作正在进行，请稍后重试'};
  let result;try{result=fn();}catch(e){result={ok:0,error:''+e};}
  guard.lock('u');guard.close();return result;
@@ -229,7 +229,9 @@ export function job_run(id) {
  if(!match(id??'',/^[0-9]+-[0-9]+$/))return;
  let request=read_json(JOBS+'/'+id+'.request',null);if(!request)return;
  let result=with_lock('sms',function(){
-  return request.op=='sync'?sms_sync(request.args.storage,request.args.force):sms_send(request.args.number,request.args.text);
+  if(request.op=='sync')
+   return with_lock('sms-modem',() => sms_sync(request.args.storage,request.args.force),false,'/var/lock/lg6851f-sms-operation.lock');
+  return sms_send(request.args.number,request.args.text);
  });
  let status=read_json(SMS_STATUS,{});
  if(status.id==id) {

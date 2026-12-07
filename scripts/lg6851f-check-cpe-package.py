@@ -14,6 +14,24 @@ parser.add_argument('--rootfs', type=pathlib.Path, help='核验已经组装的�
 args = parser.parse_args()
 root = args.rootfs or repo/'files'
 assets = root/'www/luci-static/resources'
+vendor = repo/'package/vendor'
+modem = vendor/'luci-app-5gmodem'
+fan = vendor/'luci-app-pwmfan'
+
+
+def installed(path):
+    if args.rootfs or (root/path).exists():
+        return root/path
+    relative = pathlib.Path(path)
+    for package in (modem, fan):
+        candidate = package/'root'/relative
+        if candidate.exists():
+            return candidate
+        if relative.parts[0] == 'www':
+            candidate = package/'htdocs'/relative.relative_to('www')
+            if candidate.exists():
+                return candidate
+    return root/path
 chain = args.rootfs or repo/'package/vendor/lg6851f-modem-chain-only/files'
 errors = []
 
@@ -42,30 +60,32 @@ def required(path, executable=False):
 menu_files = [
     'luci-app-5gmodem.json',
     'luci-app-fiberhome.json',
-    'luci-app-lg6851f-slots.json',
+    'luci-app-lg6851f-slots.json', 'luci-app-pwmfan.json',
 ]
 menus = {}
 for name in menu_files:
-    path = root/'usr/share/luci/menu.d'/name
+    path = installed('usr/share/luci/menu.d/'+name)
     if required(path):
         menus.update(json.loads(path.read_text()))
 expected_views = {
     'admin/modem5g/overview': 'modem5g/status_cells_ca_v20261021_27',
     'admin/modem5g/sms': 'modem5g/sms_v20261015_3',
-    'admin/modem5g/traffic': 'modem5g/traffic_v20261016_1',
+    'admin/modem5g/traffic': 'modem5g/traffic_v2',
+    'admin/modem5g/forward': 'modem5g/forward_v2',
+    'admin/pwmfan': 'pwmfan/panel_v8',
     'admin/modem5g/network': 'modem5g/network_v20261026_71',
     'admin/modem5g/terminal': 'modem5g/terminal_v20261016_1',
-    'admin/home': 'fiberhome/home_stable_v20261026_71',
+    'admin/home': 'modem5g/dashboard_v5',
     'admin/system/boot_slots': 'system/lg6851f-slots',
 }
 acl_files = [
     'luci-app-5gmodem.json', 'luci-app-fiberhome.json',
     'luci-app-lg6851f-cellular.json', 'luci-lg6851f-wireless-shared.json',
-    'luci-app-lg6851f-slots.json',
+    'luci-app-lg6851f-slots.json', 'luci-app-pwmfan.json',
 ]
 acls = {}
 for name in acl_files:
-    path = root/'usr/share/rpcd/acl.d'/name
+    path = installed('usr/share/rpcd/acl.d/'+name)
     if required(path):
         acls.update(json.loads(path.read_text()))
 
@@ -80,7 +100,7 @@ for acl in acls.values():
             if name not in {'uci', 'system', 'network.interface', 'iwinfo'}:
                 objects.setdefault(name, set()).update(methods)
 for name, methods in objects.items():
-    path = root/'usr/share/rpcd/ucode'/name
+    path = installed('usr/share/rpcd/ucode/'+name)
     if required(path):
         program = path.read_text()
         for method in methods - {'*'}:
@@ -92,7 +112,7 @@ def check_js(asset):
     if asset in checked:
         return
     checked.add(asset)
-    path = assets/asset
+    path = installed('www/luci-static/resources/'+asset)
     if not required(path):
         return
     source = path.read_text()
@@ -124,16 +144,27 @@ for name in [
     'usr/share/ucode/lg6851f/cellular-ca.uc', 'usr/share/ucode/lg6851f/cellular-engine.uc',
     'usr/share/ucode/lg6851f/cellular-core.uc', 'usr/share/ucode/lg6851f/wireless-shared.uc',
     'usr/sbin/lg6851f-dashboard-sampler', 'usr/bin/lg6851f-ca-read',
-    'etc/init.d/fiberhomedash', 'etc/init.d/lg6851f-cellular-traffic',
+    'etc/init.d/fiberhomedash', 'etc/init.d/lg6851f-traffic', 'etc/init.d/lg6851f-sms-forward',
+    'etc/init.d/lg6851f-fan-control', 'usr/sbin/lg6851f-fan-control',
+    'usr/libexec/lg6851f-traffic.uc', 'usr/libexec/lg6851f-sms-forward.uc',
+    'usr/libexec/lg6851f-dashboard-collect.uc', 'usr/libexec/lg6851f-radio-collect.uc',
+    'usr/share/ucode/lg6851f/net-counters.uc', 'usr/share/ucode/lg6851f/traffic-core.uc',
+    'lib/upgrade/keep.d/lg6851f-traffic', 'lib/upgrade/keep.d/lg6851f-sms-forward',
     'etc/init.d/lg6851f-modem-boot-lock', 'usr/bin/lg6851f-modem-lock',
     'usr/bin/lg6851f-modem-ui-job', 'usr/bin/lg6851f-modem-status',
     'lib/netifd/proto/ql_datacall.sh', 'lib/netifd/proto/ql_mipc.sh',
     'lib/functions/lg6851f-modem-guard.sh',
 ]:
-    required(root/name)
-for name in ('mipc_wan_cli', 'sample_nw', 'lg6851f-network-led'):
+    required(installed(name))
+for name in ('mipc_wan_cli', 'sample_nw', 'lg6851f-network-led', 'lg6851f-sms-list',
+             'lg6851f-modem-restart', 'lg6851f-modem-details'):
     required(chain/'usr/bin'/name, executable=True)
 if args.rootfs:
+    for name, order in [('lg6851f-traffic', 'S96'), ('lg6851f-fan-control', 'S96'),
+                        ('lg6851f-sms-forward', 'S98')]:
+        required(root/'etc/rc.d'/(order+name), executable=True)
+    if (root/'etc/init.d/lg6851f-cellular-traffic').exists():
+        errors.append('旧流量统计服务会与流量管理重复采集')
     for name in ('modem5g-at', 'modem5g-sms-send', 'lg6851f-ipv6-prefix'):
         required(root/'usr/bin'/name, executable=True)
 required(feed_root/'usr/bin/lg6851f-archive-ab-report',executable=True)

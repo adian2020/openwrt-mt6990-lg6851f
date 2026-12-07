@@ -308,6 +308,18 @@ jobs:
                          www/luci-static/resources/view/modem5g/sms_v20261015_3.js; do
             unsquashfs -cat "$rootfs" "$runtime" | cmp - "files/$runtime"
           done
+          for path in usr/share/luci/menu.d/luci-app-5gmodem.json usr/share/luci/menu.d/luci-app-fiberhome.json \
+                      usr/share/rpcd/acl.d/luci-app-5gmodem.json usr/share/rpcd/ucode/luci.modem5g; do
+            unsquashfs -cat "$rootfs" "$path" | cmp - "files/$path"
+          done
+          for view in dashboard_v5 traffic_v2 forward_v2; do
+            path="www/luci-static/resources/view/modem5g/$view.js"
+            unsquashfs -cat "$rootfs" "$path" |
+              cmp - "package/vendor/luci-app-5gmodem/htdocs/${path#www/}"
+          done
+          for path in usr/share/luci/menu.d/luci-app-pwmfan.json usr/sbin/lg6851f-fan-control; do
+            unsquashfs -cat "$rootfs" "$path" | cmp - "package/vendor/luci-app-pwmfan/root/$path"
+          done
           unsquashfs -cat "$rootfs" usr/libexec/lg6851f-openclash-firewall |
             cmp - package/vendor/luci-app-openclash/root/usr/libexec/lg6851f-openclash-firewall
           core_hash="$(sed -n 's/^PKG_HASH:=//p' package/vendor/mihomo-openclash-core/Makefile)"
