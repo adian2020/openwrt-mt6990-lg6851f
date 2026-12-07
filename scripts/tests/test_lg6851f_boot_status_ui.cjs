@@ -10,6 +10,7 @@ files.fan=fs.readFileSync(path.join(root,'package/vendor/luci-app-pwmfan/htdocs/
 files.stockCells=fs.readFileSync(path.join(root,'files/www/luci-static/resources/lg6851f/cells_v20261021_27.js'),'utf8');
 files.stockDashboard=fs.readFileSync(path.join(root,'files/www/luci-static/resources/fiberhome/common_v20261016_3.js'),'utf8');
 files.stockTheme=fs.readFileSync(path.join(root,'files/www/luci-static/resources/lg6851f/theme_v20261015_1.js'),'utf8');
+files.sharedWireless=fs.readFileSync(path.join(root,'files/www/luci-static/resources/lg6851f/wireless_v20261023_53.js'),'utf8');
 const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'),'utf8');
 (async()=>{
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM||undefined,headless:true,args:['--no-sandbox']});
@@ -23,8 +24,9 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
     window.E=(tag,attrs={},children=[])=>{const el=document.createElement(tag);for(const[k,v]of Object.entries(attrs)){if(typeof v==='function')el.addEventListener(k,v);else if(v!=null)el.setAttribute(k,v);}const add=v=>{if(Array.isArray(v))v.forEach(add);else if(v!=null)el.append(v instanceof Node?v:document.createTextNode(String(v)));};add(children);return el;};
     window.L={url:p=>'/'+p,hasViewPermission:()=>true,env:{}};
     window._=value=>value;
-    const baseclass={extend:x=>x},rpc={declare:spec=>async()=>{
-     if(spec.method==='realtime')return structuredClone(window.stock);
+    window.deviceRequests=[];
+    const baseclass={extend:x=>x},rpc={declare:spec=>async(...args)=>{
+     if(spec.method==='realtime'){deviceRequests.push(args);return structuredClone(window.stock);}
      if(spec.method==='get_rates')return null;
      throw Error('Unexpected RPC '+spec.method);
     }},ui={};
@@ -35,19 +37,25 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
     const stockCells=new Function('baseclass',files.stockCells)(baseclass);
     const stockDashboard=new Function('baseclass','rpc',files.stockDashboard)(baseclass,rpc);
     const stockTheme=new Function('baseclass',files.stockTheme)(baseclass);
-    window.vm=new Function('view','poll','rpc','ui','C','M','F','stockCells','stockDashboard','stockTheme',files['view/modem5g/dashboard_v5'])(
-     {extend:x=>x},{add:()=>{},remove:()=>{}},rpc,ui,C,M,F,stockCells,stockDashboard,stockTheme);
+    window.sharedWireless=new Function('baseclass','rpc',files.sharedWireless)(baseclass,rpc);
+    window.vm=new Function('view','poll','rpc','ui','C','M','F','stockCells','stockDashboard','stockTheme','sharedWireless',files['view/modem5g/dashboard_v5'])(
+     {extend:x=>x},{add:()=>{},remove:()=>{}},rpc,ui,C,M,F,stockCells,stockDashboard,stockTheme,sharedWireless);
     window.originalRows=cell=>{const body=document.createElement('tbody');body.innerHTML=stockCells.current(cell).map(row=>{
      const markup=stockDashboard.neighborRows({neigh:[{...row,serving:true}]});
      return row.serving?markup:markup.replace(' ★','');
     }).join('');return body.innerHTML;};
-    window.stock={cpu:{freqs:[{cpus:'0-3',cur:1492000,max:2200000}]},
+    const clients=[{host:'测试手机',ip:'192.168.1.20',mac:'02:00:00:00:00:10',band:'5 GHz',ifname:'rai0',signal:-61,tx:'480 Mbit/s',rx:'240 Mbit/s'}];
+    const leases=Array.from({length:9},(_,i)=>({host:'设备 '+i,ip:'192.168.1.'+(20+i),mac:'02:00:00:00:00:1'+i,left:7200-i*500}));
+    window.stock={boot_id:'first-boot',cpu:{freqs:[{cpus:'0-3',cur:1492000,max:2200000}]},
+      wireless:{sample_id:'1',wifi:{available:true,boot_id:'first-boot',clients,clients_n:1}},
+      lan:{leases:9,list:leases},
       cell:{nr:{band:78,serving:true,dl_mcs:7,ul_mcs:17},health:{registered:true},qos:{qci:8,cid:2,apn:'3gnet'},
         current_cells:[{rat:'nr',band:78,serving:true,arfcn:633984,pci:17,rsrp:-91.5,rsrq:-10,sinr:19.5},
                        {rat:'nr',band:78,arfcn:627264,pci:590}],
         neigh:[{rat:'nr',band:78,arfcn:640000,pci:99}]}};
 
-    window.data={current_slot:'B',modem:{},network:{},temperatures:[],memory:{},boot_confirmation:{state:'pending'}};
+    window.data={current_slot:'B',modem:{},network:{},temperatures:[],memory:{},boot_confirmation:{state:'pending'},
+     clients:[{mac:'02:00:00:00:00:ff'}],leases:[{hostname:'旧采集结果'}]};
     document.querySelector('main').append(vm.render({data,current:null,rate:null,cpu:null,cached:false,fan:null,stock}));
    },files);
    for(const state of ['pending','waiting','confirmed','failed','unknown']){
@@ -83,8 +91,33 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
    }
    assert(await currentCells.evaluate(el=>el.style.getPropertyValue('--fhd-surface').startsWith('rgb(')));
    assert.equal(await page.locator('#mud-fan-visual .lgfan').count(),1);
+   const wifiCards=page.locator('#mud-clist .fhd-client');
+   const leaseCards=page.locator('#mud-leases .fhd-lease');
+   assert.equal(await page.locator('#mud-wcl').textContent(),'1 台');
+   assert.equal(await page.locator('#mud-wleases').textContent(),'9 条');
+   assert.equal(await wifiCards.count(),1);
+   assert.equal(await leaseCards.count(),8);
+   assert.deepEqual(await wifiCards.locator(':scope > div').allTextContents(),[
+    '测试手机192.168.1.20','02:00:00:00:00:10-61 dBm','↑ 480 Mbit/s / ↓ 240 Mbit/s5G · rai0'
+   ]);
+   assert.deepEqual(await leaseCards.first().locator(':scope > div').allTextContents(),[
+    '设备 0192.168.1.20','02:00:00:00:00:10DHCP','剩余租期2 小时'
+   ]);
+   assert.equal(await page.getByText('旧采集结果').count(),0);
+   const wifiBox=await page.locator('.fhd-client-box').boundingBox();
+   const dhcpBox=await page.locator('#mud-leases').locator('..').boundingBox();
+   if(width>=721)assert.equal(wifiBox.y,dhcpBox.y);
+   else assert(wifiBox.y<dhcpBox.y);
    await page.evaluate(async()=>{
-    window.stock={cpu:{freqs:[{cur:1300000}]},cell:{lte:{band:3,serving:true},reg:{act:7},
+    window.stock.wireless={wifi:{available:false,boot_id:'first-boot',clients:[],clients_n:null}};
+    await vm.sample();
+   });
+   assert.equal(await wifiCards.count(),1,'incomplete same-boot wireless sample keeps the shared cache');
+   assert.deepEqual(await page.evaluate(()=>deviceRequests.at(-1)),[true]);
+
+   await page.evaluate(async()=>{
+    window.stock={boot_id:'second-boot',cpu:{freqs:[{cur:1300000}]},
+      wireless:{wifi:{available:false,boot_id:'second-boot',clients:[],clients_n:null}},lan:null,cell:{lte:{band:3,serving:true},reg:{act:7},
       health:{registered:true},current_cells:[{rat:'lte',band:3,serving:true,arfcn:1550,pci:284}],
       neigh:[{rat:'nr',band:78,arfcn:640000,pci:99}]}};
     vm.data.radio_details={parsed:{carriers:[{type:'NR PCC',rat:'nr',dl_modulation_code:4}]}};
@@ -94,14 +127,25 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
    assert.equal(await page.locator('#mud-qci').textContent(),'--');
    assert(!(await page.locator('#mud-radio-metrics').textContent()).includes('NR PCC'));
    assert.deepEqual(await cellRows.locator('tr td:first-child').allTextContents(),['LTE B3 ★']);
+   assert.equal(await wifiCards.count(),0,'old wireless clients are dropped after reboot');
+   assert.equal(await leaseCards.count(),0);
+   assert.equal(await page.locator('#mud-wcl').textContent(),'正在更新');
    await page.evaluate(async()=>{
     window.stock.cell.current_cells=[];
+    window.stock.wireless={sample_id:'2',wifi:{available:true,boot_id:'second-boot',clients:[],clients_n:0}};
+    window.stock.lan={leases:0,list:[]};
     await vm.sample();
-    vm.unload();
    });
+   assert.equal(await page.locator('#mud-clist').textContent(),'当前没有已关联的无线客户端。');
+   assert.equal(await page.locator('#mud-wleases').textContent(),'0 条');
+   await page.evaluate(()=>{
+    vm.unload();
+    sharedWireless.accept({sample_id:'3',wifi:{available:true,boot_id:'second-boot',clients_n:1,clients:[{host:'卸载后'}]}});
+   });
+   assert.equal(await wifiCards.count(),0,'unloaded dashboard has no wireless listener');
    assert.equal(await cellRows.textContent(),'暂无服务小区测量数据');
    assert.deepEqual(errors,[]);await page.close();
   }
-  console.log('PASS dashboard v5: A/B slots, fan, CPU frequency, NR modulation and QCI, original current-cell table, LTE transition, phone/desktop');
+  console.log('PASS dashboard v5: A/B slots, fan, CPU frequency, NR modulation and QCI, original current-cell table, shared Wi-Fi clients and DHCP leases, LTE transition, phone/desktop');
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exit(1);});

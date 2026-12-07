@@ -452,6 +452,29 @@ function currentCellRows(rows) {
 	}).join('');
 }
 
+function wifiClientRows(wf) {
+	wf = wf || {};
+	return (wf.clients || []).map(function(cl) {
+		var level = cl.signal != null ? (cl.signal >= -55 ? 'excellent' : cl.signal >= -67 ? 'good' : cl.signal >= -80 ? 'fair' : 'poor') : 'unknown';
+		var name = esc(cl.host || cl.ip || cl.mac || '未知设备');
+		var band = cl.band ? esc(cl.band.replace(' GHz', 'G')) : '';
+		return '<div class="fhd-lease fhd-client"><div><b title="' + name + '">' + name + '</b><span>' + esc(cl.ip || '--') + '</span></div>' +
+			'<div><small>' + esc(cl.mac || '--') + '</small><small class="fhd-client-signal" style="color:' + qCol(level) + '">' + (cl.signal != null ? esc(cl.signal) + ' dBm' : '--') + '</small></div>' +
+			'<div class="fhd-client-rates"><small>↑ ' + esc(cl.tx || '--') + ' / ↓ ' + esc(cl.rx || '--') + '</small><small>' + band + (cl.ifname ? ' · ' + esc(cl.ifname) : '') + '</small></div></div>';
+	}).join('') || '<div class="fhd-note">' + (wf.clients_n == null ? '正在读取无线客户端…' : '当前没有已关联的无线客户端。') + '</div>';
+}
+
+function dhcpLeaseRows(lan) {
+	var rows = (lan && lan.list) || [];
+	return rows.length ? rows.slice(0, 8).map(function(l) {
+		var name = esc(l.host || l.ip || '未知设备');
+		var left = l.left >= 3600 ? Math.round(l.left / 3600) + ' 小时' : Math.max(0, Math.round(l.left / 60)) + ' 分钟';
+		return '<div class="fhd-lease"><div><b title="' + name + '">' + name + '</b><span>' + esc(l.ip || '') + '</span></div>' +
+			'<div><small>' + esc(l.mac || '') + '</small><small>DHCP</small></div>' +
+			'<div class="fhd-client-rates"><small>剩余租期</small><small>' + left + '</small></div></div>';
+	}).join('') : '<div class="fhd-note">暂无 DHCP 租约</div>';
+}
+
 /* M.errText(res): a backend reply's error for the page. The backend sends one fixed English sentence in res.error
  * (its catalog entries are extracted from the backend's sources) and the value it carried, if any, in res.detail:
  * the sentence in the page's language, then the value as data. No error: 'Unknown error'. */
@@ -681,6 +704,7 @@ return baseclass.extend({
 	carrierName: carrierName, qLevel: qLevel, qLevelLabel: qLevelLabel, qLabel: qLabel, qCol: qCol, qScore: qScore,
 	esc: esc, fmtBytes: fmtBytes, fmtRate: fmtRate, fmtUptime: fmtUptime, PLMN_CN: PLMN_CN,
 	injectCss: injectCss, html: html, v: v, set: set, spark: spark, neighborRows: neighborRows, currentCellRows: currentCellRows,
+	wifiClientRows: wifiClientRows, dhcpLeaseRows: dhcpLeaseRows,
 	errText: errText, toast: toast, busy: busy, confirmBox: confirmBox, alertBox: alertBox, choiceBox: choiceBox,
 	notify: notify, watchSms: watchSms
 });

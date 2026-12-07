@@ -1722,14 +1722,19 @@ const methods = {
   return {accepted:1,refreshing:collect_running(LOCK)||collect_running(LOCK_FAST)?1:0};
  }},
 
- realtime: {call:function() {
+ realtime: {args:{device_lists:false},call:function(req) {
   writefile(WATCH, '' + monotonic());
   kick_sampler();
   let live = load_live();
-  return { ts: time(), sample_mono: monotonic(), boot_id: readstr('/proc/sys/kernel/random/boot_id'),
-           host: readstr('/proc/sys/kernel/hostname'), uptime: uptime_seconds(),
-           cpu: cpu_sample(), system:system_resources(), cell: build_cell(), ppe: live?.info?.ppe ?? null, connections:live?.info?.connections??null,
-           refreshing: collect_running(LOCK) || collect_running(LOCK_FAST) ? 1 : 0 };
+  let frame = { ts: time(), sample_mono: monotonic(), boot_id: readstr('/proc/sys/kernel/random/boot_id'),
+                host: readstr('/proc/sys/kernel/hostname'), uptime: uptime_seconds(),
+                cpu: cpu_sample(), system:system_resources(), cell: build_cell(), ppe: live?.info?.ppe ?? null, connections:live?.info?.connections??null,
+                refreshing: collect_running(LOCK) || collect_running(LOCK_FAST) ? 1 : 0 };
+  if(req.args?.device_lists === true) {
+   frame.wireless = wireless_peek();
+   frame.lan = live?.info?.lan ?? null;
+  }
+  return frame;
  }},
  cell_status:{call:function(){
   kick_ca();

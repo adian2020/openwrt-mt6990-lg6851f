@@ -18,42 +18,12 @@ export function parse_info(text){
  let mode=match(text,/HT Mode:\s*([^\r\n]+)/);
  return {channel:channel?+channel[1]:null,frequency:frequency?+frequency[1]*1000:null,txpower:power?+power[1]:null,width:mode?trim(mode[1]):null};
 }
-export function parse_clients(text){
- let rows=[],current=null;
- for(let line in split(text,'\n')){
-  let head=match(line,/^([0-9A-Fa-f:]{17})\s+(-?[0-9]+) dBm/);
-  if(head){current={mac:head[1],signal:+head[2]};push(rows,current);continue;}
-  let rate=match(line,/^\s*(RX|TX):\s*([0-9.]+) (MBit|kBit)\/s/);
-  if(current&&rate)current[rate[1]=='RX'?'rx':'tx']={rate:+rate[2]*(rate[3]=='MBit'?1000:1)};
- }
- return {results:rows};
-}
-// 只匹配mDNS主机记录里的真实地址，不用服务名或MAC猜机型。
-function has_address(value,address,depth){
- if(depth>4)return false;
- if(type(value)=='string')return value==address;
- if(type(value)=='array'){for(let v in value)if(has_address(v,address,depth+1))return true;}
- else if(type(value)=='object'){for(let k,v in value)if(has_address(v,address,depth+1))return true;}
- return false;
-}
-export function mdns_name(hosts,address){
- if(!address || type(hosts)!='object')return null;
- let found=null;
- for(let name,row in hosts){
-  if(!has_address(row,address,0))continue;
-  let n=replace(name,/\.local\.?$/i,'');
-  if(!match(n,/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}$/))continue;
-  if(found && lc(found)!=lc(n))return null;
-  found=n;
- }
- return found;
-}
 export function collect(publish) {
 	deadline=time()+18;
 	let data = dashboard.snapshot();
 	let previous=null;try{previous=json(readfile('/tmp/lg6851f-dashboard-v2.json')||'null');}catch(e){}
 	if(previous?.boot_id!=trim(readfile('/proc/sys/kernel/random/boot_id')||''))previous=null;
-	for(let k in ['network','lan','wireless','clients','leases','storage','ipv6_global'])if(previous?.[k]!=null)data[k]=previous[k];
+	for(let k in ['network','lan','wireless','storage','ipv6_global'])if(previous?.[k]!=null)data[k]=previous[k];
 	publish(data, "system");
 	let current_network=network_state();if(current_network!=null)data.network=current_network;
 	data.ipv6_global = dashboard.global_ipv6(data.network);
@@ -62,7 +32,7 @@ export function collect(publish) {
 	let current_lan=read_json_command([ '/bin/ubus', 'call', 'network.interface.lan', 'status' ]);if(current_lan!=null)data.lan=current_lan;
 	let wireless = read_json_command([ '/bin/ubus', 'call', 'network.wireless', 'status' ]);
 	publish(data, "network");
-	let next_wireless=[],next_clients=[],clients_ok=true;
+	let next_wireless=[];
 	for (let radio, entry in wireless || {}) {
 		for (let iface in entry.interfaces || []) {
 			if (length(next_wireless) >= 8) break;
@@ -77,34 +47,11 @@ export function collect(publish) {
 				width: info?.width ?? old?.width,
 				country: info?.country || entry.config?.country, encryption: iface.config?.encryption,
 				hidden: !!+iface.config?.hidden, information_available: info != null });
-			let raw_clients=capture(['/usr/bin/iwinfo',dev,'assoclist']);
-			let clients=raw_clients.code==0?parse_clients(raw_clients.output):null;if(clients==null)clients_ok=false;
-			for (let row in clients?.results || [])
-				push(next_clients, { device: dev, mac: row.mac, signal: row.signal,
-					rx_kbit: row.rx?.rate, tx_kbit: row.tx?.rate, connected: row.connected_time });
 		}
 	}
-	if(wireless!=null){data.wireless=next_wireless;if(clients_ok)data.clients=next_clients;data.wireless_updated=time();data.wireless_error=!clients_ok;}else data.wireless_error=true;
+	if(wireless!=null){data.wireless=next_wireless;data.wireless_updated=time();}
+	data.wireless_error=wireless==null;
 	publish(data, "wireless");
-	let lease_text=readfile('/tmp/dhcp.leases');
-	if(lease_text!=null)data.leases = [];
-	for (let line in split(trim(lease_text || ''), '\n')) {
-		let fields = split(line, /\s+/);
-		if (length(fields) >= 4) push(data.leases, { expires: +fields[0], mac: fields[1], address: fields[2], hostname: fields[3]=='*'?null:fields[3] });
-	}
-	let hints=read_json_command(['/bin/ubus','-t','2','call','luci-rpc','getHostHints']);
-	for(let l in data.leases||[])if(!l.hostname){let h=hints?.[lc(l.mac||'')]||hints?.[uc(l.mac||'')];if(h?.name && h.name!='*')l.hostname=h.name;else {let old=filter(previous?.leases||[],x=>lc(x.mac)==lc(l.mac))[0];if(old?.hostname && old.hostname!='*')l.hostname=old.hostname;}}
-	let cfg=cursor();cfg.foreach('dhcp','host',h=>{
-	 let macs=type(h.mac)=='array'?h.mac:split(h.mac||'',/\s+/);
-	 for(let l in data.leases||[])if(!l.hostname && h.name && h.name!='*' && index(map(macs,m=>lc(m)),lc(l.mac||''))>=0)l.hostname=h.name;
-	});
-	// 发现操作只在后台执行，每分钟发起一次刷新；不写入静态租约。
-	data.mdns_requested_at=previous?.mdns_requested_at||0;
-	if(time()-data.mdns_requested_at<0 || time()-data.mdns_requested_at>=60){
-	 if(read_json_command(['/bin/ubus','-t','2','call','umdns','update'])!=null)data.mdns_requested_at=time();
-	}
-	let mdns=read_json_command(['/bin/ubus','-t','2','call','umdns','hosts','{"array":true}']);
-	for(let l in data.leases||[])if(!l.hostname){let name=mdns_name(mdns,l.address);if(name){l.hostname=name;l.hostname_source='mdns';}}
 	let storage = capture([ '/bin/df', '-Pk', '/overlay' ], 5);
 	let rows = split(trim(storage.output), '\n');
 	let columns = split(trim(rows[length(rows) - 1] || ''), /\s+/);

@@ -154,37 +154,6 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(sum('/usr/bin/lg6851f-radio-collect --cells' in c for c in result['commands']), 1)
         self.assertTrue(all('AT+ECELL' not in c for c in result['commands']))
 
-    def test_mdns_requires_real_address_and_unambiguous_host_name(self):
-        # The host ucode build provides fs, but not the router's uci module.
-        # Exercise the actual parser without needing or opening a UCI cursor.
-        source=(PACKAGE/'root/usr/share/ucode/lg6851f/dashboard-collect.uc').read_text()
-        self.write('/collector-mdns-test.uc',source.replace("from 'uci'","from 'mdns_test_uci'"))
-        self.write('/mdns_test_uci.uc',"export function cursor(){die('mDNS parser must not access UCI');}")
-        value=self.run_ucode("""
-import * as c from 'collector-mdns-test';
-let hosts={'Pixel-7-Pro.local':{ipv4:['192.168.1.201']}};
-printf('%J',[c.mdns_name(hosts,'192.168.1.201'),c.mdns_name(hosts,'192.168.1.202'),
- c.mdns_name({...hosts,'another.local':{ipv4:['192.168.1.201']}},'192.168.1.201'),
- c.mdns_name(null,'192.168.1.201')]);
-""")
-        self.assertEqual(value,['Pixel-7-Pro',None,None,None])
-
-    def test_discovered_name_fills_unnamed_lease_without_static_configuration(self):
-        source=(PACKAGE/'root/usr/share/ucode/lg6851f/dashboard-collect.uc').read_text()
-        self.write('/collector-test.uc',source.replace("from 'uci'","from 'collectoruci'").replace("from 'fs'","from 'collectorfs'"))
-        self.write('/collectoruci.uc',"export function cursor(){return {foreach:function(){},load:function(){},get_all:function(){return {};}};}")
-        self.write('/collectorfs.uc',r'''
-export function glob(path){return [];}
-export function readfile(path){return path=='/tmp/dhcp.leases'?'1794146330 fa:90:c7:0c:ae:d6 192.168.1.201 * id':null;}
-export function popen(command,mode){let text='{}';
- if(index(command,"'umdns' 'hosts'")>=0)text='{"Pixel-7-Pro.local":{"ipv4":["192.168.1.201"]}}';
- return {read:function(){return text;},close:function(){return 0;}};
-}
-''')
-        result=self.run_ucode("import * as c from 'collector-test';printf('%J',c.collect(()=>{}));")
-        self.assertEqual(result['leases'][0]['hostname'],'Pixel-7-Pro')
-        self.assertEqual(result['leases'][0]['hostname_source'],'mdns')
-
     def test_rate_baselines_resets_and_cpu_guest_accounting(self):
         value = self.run_ucode("""
             import * as d from 'lg6851f.dashboard';
@@ -409,26 +378,30 @@ export function popen(command,mode){let text='{}';
                 self.assertEqual(data['files']['/tmp/lg6851f-modem-bands.json'],'previous good cache')
                 self.assertEqual(json.loads(data['files']['/tmp/lg6851f-lock-refresh.json'])['status'],'error')
 
-    def test_background_collector_publishes_progress_and_avoids_rpcd_iwinfo(self):
+    def test_background_collector_leaves_client_and_lease_sampling_to_stock(self):
         source=(PACKAGE/'root/usr/share/ucode/lg6851f/dashboard-collect.uc').read_text()
         self.write('/collector-test.uc',source.replace("from 'uci'","from 'collectoruci'").replace("from 'fs'","from 'collectorfs'"))
-        self.write('/collectoruci.uc',"export function cursor(){return {foreach:function(c,t,cb){cb({name:'pixel7PRO',mac:['02:00:00:00:00:01','02:00:00:00:00:02']});},load:function(){},get_all:function(){return {apn:'example.net',password:'private'};}};}")
+        self.write('/collectoruci.uc',"export function cursor(){return {load:function(){},get_all:function(){return {apn:'example.net',password:'private'};}};}")
         self.write('/collectorfs.uc',r'''
 export function glob(path){return [];}
-export function readfile(path){return path=='/tmp/dhcp.leases'?'1794146330 02:00:00:00:00:01 192.168.1.201 * client-id':'';}
+export function readfile(path){
+ if(path=='/tmp/dhcp.leases')die('independent lease collection');
+ return '';
+}
 export function popen(command,mode){
  if(index(command,"'iwinfo'")>=0)die('recursive rpcd request');
+ if(match(command,/assoclist|getHostHints|umdns/))die('independent device collection');
  let text='{}';
  if(index(command,'network.wireless')>=0)text='{"radio0":{"up":true,"interfaces":[{"ifname":"wlan0","config":{"ssid":"Test"}}]}}';
- if(index(command,"'/usr/bin/iwinfo'")>=0)text=index(command,"'assoclist'")>=0?'02:00:00:00:00:01 -55 dBm / -95 dBm\n RX: 65.0 MBit/s\n TX: 1.5 MBit/s':'Channel: 36 (5.180 GHz)\n Tx-Power: 23 dBm';
+ if(index(command,"'/usr/bin/iwinfo'")>=0)text='Channel: 36 (5.180 GHz)\n Tx-Power: 23 dBm';
  return {read:function(){return text;},close:function(){return 0;}};
 }
 ''')
         result=self.run_ucode("import * as c from 'collector-test'; let phases=[];let data=c.collect((row,phase)=>push(phases,phase));printf('%J',{phases,data});")
         self.assertEqual(result['phases'],['system','network','wireless','complete'])
         self.assertEqual(result['data']['wireless'][0]['frequency'],5180)
-        self.assertEqual(result['data']['clients'][0]['tx_kbit'],1500)
-        self.assertEqual(result['data']['leases'][0]['hostname'],'pixel7PRO')
+        self.assertNotIn('clients',result['data'])
+        self.assertNotIn('leases',result['data'])
         self.assertNotIn('private',json.dumps(result))
 
     def test_qos_readback_is_bound_to_actual_context(self):
@@ -454,7 +427,7 @@ printf('%J',[
         self.assertEqual(value[0],{'nr':{'dl_raw':0,'ul_raw':3},'unit':'vendor_raw'})
         self.assertTrue(all(row['nr'] is None for row in value[1:]))
 
-    def test_partial_collection_keeps_previous_wireless_and_clients(self):
+    def test_partial_collection_keeps_radio_status_without_republishing_old_device_data(self):
         source=(PACKAGE/'root/usr/share/ucode/lg6851f/dashboard-collect.uc').read_text()
         self.write('/collector-test.uc',source.replace("from 'uci'","from 'collectoruci'").replace("from 'fs'","from 'collectorfs'"))
         self.write('/collectoruci.uc',"export function cursor(){return {foreach:function(){},load:function(){},get_all:function(){return {};}};}")
@@ -470,8 +443,8 @@ export function popen(command,mode){return {read:function(){return '';},close:fu
         data=self.run_ucode("import * as c from 'collector-test';let frames=[];let d=c.collect((r,p)=>push(frames,{p,wireless:r.wireless,clients:r.clients}));printf('%J',{frames,d});")
         for frame in data['frames']:
             self.assertEqual(frame['wireless'][0]['ssid'],'kept')
-            self.assertEqual(len(frame['clients']),1)
-        self.assertEqual(data['d']['leases'][0]['hostname'],'pixel7PRO')
+            self.assertIsNone(frame['clients'])
+        self.assertNotIn('leases',data['d'])
         self.assertTrue(data['d']['wireless_error'])
 
     @staticmethod

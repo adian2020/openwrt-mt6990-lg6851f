@@ -9,6 +9,7 @@
 'require lg6851f.cells_v20261021_27 as stockCells';
 'require fiberhome.common_v20261016_3 as stockDashboard';
 'require lg6851f.theme_v20261015_1 as stockTheme';
+'require lg6851f.wireless_v20261023_53 as sharedWireless';
 // 布局取自 MU300（MIT），数据与控制只接 MT6990 既有接口。
 const rateCacheKey='lg6851f-dashboard-rates-v1';
 function validSample(sample){return !!sample?.device&&!!sample?.boot_id&&['at','rx','tx'].every(key=>Number.isFinite(sample[key])&&sample[key]>=0);}
@@ -22,7 +23,7 @@ function saveRateCache(sample,rate,cpu){try{sessionStorage.setItem(rateCacheKey,
 
 const address=rows=>(rows||[]).map(r=>r.address+'/'+r.mask).join(' · ');
 const text=v=>v==null||v===''?'未获取':String(v);
-const realtime=rpc.declare({object:'fiberhomedash',method:'realtime',nobatch:true,expect:{'':{}}});
+const realtime=rpc.declare({object:'fiberhomedash',method:'realtime',params:['device_lists'],nobatch:true,expect:{'':{}}});
 function nrModulation(mcs){
  if(mcs==null||!Number.isInteger(Number(mcs))||Number(mcs)<0)return '--';
  if(mcs<=9)return 'QPSK';
@@ -33,7 +34,7 @@ const bandLabel=row=>(row.rat==='nr'?'NR n':'LTE B')+(row.band??'--');
 const action=rpc.declare({object:'luci.modem5g',method:'dashboard_action',params:['operation'],nobatch:true,expect:{'':{}}});
 return view.extend({
  async load(){
-  const [data,first,fan,stock]=await Promise.all([C.dashboard(),C.rates().catch(()=>null),F.read().catch(()=>null),realtime().catch(()=>null)]),cached=readRateCache(),rate=recentRate(cached,first);
+  const [data,first,fan,stock]=await Promise.all([C.dashboard(),C.rates().catch(()=>null),F.read().catch(()=>null),realtime(true).catch(()=>null)]),cached=readRateCache(),rate=recentRate(cached,first);
   if(rate)return {data,fan,stock,current:first,rate,cpu:C.cpu(cached.sample.cpu,first.cpu)??cached.cpu??null,cached:true};
   if(validSample(first)){
    await new Promise(resolve=>setTimeout(resolve,250));
@@ -146,43 +147,43 @@ return view.extend({
     <div class="mud-kpi"><b id="mud-disk">--</b><span>存储</span><div class="mud-meter"><i id="mud-disk-bar" style="background:var(--warning,#f59e0b)"></i></div></div>
   </div>
   <div id="mud-cpu-freq"></div>
-  <div class="mud-cols">
-    <div>
-      <div class="mud-rows">
-        <div class="mud-r"><span class="mud-k">SSID</span><span class="mud-v" id="mud-ssid">--</span></div>
-        <div class="mud-r"><span class="mud-k">信道</span><span class="mud-v" id="mud-chan">--</span></div>
-        <div class="mud-r"><span class="mud-k">加密</span><span class="mud-v" id="mud-wenc">--</span></div>
-        <div class="mud-r"><span class="mud-k">隐藏 SSID</span><span class="mud-v" id="mud-whid">--</span></div>
-        <div class="mud-r"><span class="mud-k">国家</span><span class="mud-v" id="mud-wcountry">--</span></div>
-        <div class="mud-r"><span class="mud-k">AP 状态</span><span class="mud-v" id="mud-whostapd">--</span></div>
-        <div class="mud-r"><span class="mud-k">连接跟踪</span><span class="mud-v" id="mud-conntrack">--</span></div>
-        <div class="mud-r"><span class="mud-k">LAN 地址</span><span class="mud-v" id="mud-lanip">--</span></div>
-        <div class="mud-r"><span class="mud-k">系统</span><span class="mud-v" id="mud-fwos">--</span></div>
+  <div class="fhd fhd-dashboard">
+    <div class="fhd-cols fhd-detail-cols">
+      <div>
+        <div class="mud-rows fhd-rows">
+          <div class="mud-r"><span class="mud-k">SSID</span><span class="mud-v" id="mud-ssid">--</span></div>
+          <div class="mud-r"><span class="mud-k">信道</span><span class="mud-v" id="mud-chan">--</span></div>
+          <div class="mud-r"><span class="mud-k">加密</span><span class="mud-v" id="mud-wenc">--</span></div>
+          <div class="mud-r"><span class="mud-k">隐藏 SSID</span><span class="mud-v" id="mud-whid">--</span></div>
+          <div class="mud-r"><span class="mud-k">国家</span><span class="mud-v" id="mud-wcountry">--</span></div>
+          <div class="mud-r"><span class="mud-k">AP 状态</span><span class="mud-v" id="mud-whostapd">--</span></div>
+          <div class="mud-r"><span class="mud-k">连接跟踪</span><span class="mud-v" id="mud-conntrack">--</span></div>
+          <div class="mud-r"><span class="mud-k">LAN 地址</span><span class="mud-v" id="mud-lanip">--</span></div>
+          <div class="mud-r"><span class="mud-k">系统</span><span class="mud-v" id="mud-fwos">--</span></div>
+        </div>
+        <section class="fhd-lease-box fhd-client-box">
+          <div class="fhd-subheading"><b>无线客户端</b><span id="mud-wcl">--</span></div>
+          <div id="mud-clist" class="fhd-device-list"></div>
+        </section>
       </div>
-    </div>
-    <div>
-      <div class="mud-rows">
-        <div class="mud-r"><span class="mud-k">设备型号</span><span class="mud-v" id="mud-model">--</span></div>
-        <div class="mud-r"><span class="mud-k">调制解调器</span><span class="mud-v" id="mud-modem">--</span></div>
-        <div class="mud-r"><span class="mud-k">运营商</span><span class="mud-v" id="mud-carr">--</span></div>
-        <div class="mud-r"><span class="mud-k">PLMN</span><span class="mud-v" id="mud-plmn">--</span></div>
-        <div class="mud-r"><span class="mud-k">IMEI</span><span class="mud-v" id="mud-imei">--</span></div>
-        <div class="mud-r"><span class="mud-k">IMSI</span><span class="mud-v" id="mud-imsi">--</span></div>
-        <div class="mud-r"><span class="mud-k">ICCID</span><span class="mud-v" id="mud-iccid">--</span></div>
-        <div class="mud-r"><span class="mud-k">模组</span><span class="mud-v" id="mud-fwmodel">--</span></div>
-        <div class="mud-r"><span class="mud-k">固件</span><span class="mud-v" id="mud-fw">--</span></div>
+      <div>
+        <div class="mud-rows fhd-rows">
+          <div class="mud-r"><span class="mud-k">设备型号</span><span class="mud-v" id="mud-model">--</span></div>
+          <div class="mud-r"><span class="mud-k">调制解调器</span><span class="mud-v" id="mud-modem">--</span></div>
+          <div class="mud-r"><span class="mud-k">运营商</span><span class="mud-v" id="mud-carr">--</span></div>
+          <div class="mud-r"><span class="mud-k">PLMN</span><span class="mud-v" id="mud-plmn">--</span></div>
+          <div class="mud-r"><span class="mud-k">IMEI</span><span class="mud-v" id="mud-imei">--</span></div>
+          <div class="mud-r"><span class="mud-k">IMSI</span><span class="mud-v" id="mud-imsi">--</span></div>
+          <div class="mud-r"><span class="mud-k">ICCID</span><span class="mud-v" id="mud-iccid">--</span></div>
+          <div class="mud-r"><span class="mud-k">模组</span><span class="mud-v" id="mud-fwmodel">--</span></div>
+          <div class="mud-r"><span class="mud-k">固件</span><span class="mud-v" id="mud-fw">--</span></div>
+          <div class="mud-chiprow"><span class="mud-chip" id="mud-reveal">显示卡号信息</span></div>
+        </div>
+        <section class="fhd-lease-box">
+          <div class="fhd-subheading"><b>DHCP 租约</b><span id="mud-wleases">--</span></div>
+          <div id="mud-leases" class="fhd-device-list"></div>
+        </section>
       </div>
-      <div class="mud-chiprow"><span class="mud-chip" id="mud-reveal">显示卡号信息</span></div>
-    </div>
-  </div>
-  <div class="mud-cols mud-client-cols">
-    <div>
-      <div class="mud-r"><span class="mud-k">无线客户端</span><span class="mud-v" id="mud-wcl">--</span></div>
-      <div id="mud-clist" style="margin-top:8px"></div>
-    </div>
-    <div>
-      <div class="mud-r"><span class="mud-k">DHCP 租约</span><span class="mud-v" id="mud-wleases">--</span></div>
-      <div id="mud-leases" style="margin-top:8px"></div>
     </div>
   </div>
 </div>
@@ -212,15 +213,21 @@ return view.extend({
 </div><!-- /mud-body -->`;
   this.previous=current;this.history={rx:[],tx:[]};this.disposed=false;this.identShown=false;
   this.cellTable=this.root.querySelector('#fhd-neigh');
-  this.detachCellTheme=stockTheme.attach(this.root.querySelector('.fhd-current-cells'));
+  this.detachThemes=[...this.root.querySelectorAll('.fhd-dashboard')].map(node=>stockTheme.attach(node));
   this.root.querySelector('.mud-hero-meta').append(E('span',{'class':'mud-chip',title:'单 SIM，使用 modem5g 数据接口'},'当前 SIM'));
   this.fanVisual=F.create();this.q('fan-visual').append(this.fanVisual);this.paintFan(fan);
-  this.stock=stock;this.paintFrequency(stock?.cpu);
+  this.stock=stock;
+  this.unsubscribeWireless=sharedWireless.subscribe(frame=>this.paintClients(frame));
+  this.paintFrequency(stock?.cpu);this.paintDeviceLists(stock);
   this.paint(data);this.paintRates(current,rate,cpu,cached);this.wire();
   this.refreshTask=()=>this.refresh();this.sampleTask=()=>this.sample();this.fanTask=()=>this.refreshFan();
   poll.add(this.refreshTask,10);poll.add(this.sampleTask,2);poll.add(this.fanTask,2);return this.root;
  },
- unload(){this.disposed=true;this.detachCellTheme?.();poll.remove(this.refreshTask);poll.remove(this.sampleTask);poll.remove(this.fanTask);},
+ unload(){
+  this.disposed=true;
+  this.unsubscribeWireless?.();this.detachThemes?.forEach(detach=>detach());
+  poll.remove(this.refreshTask);poll.remove(this.sampleTask);poll.remove(this.fanTask);
+ },
  paintFan(data){this.set('fan-name',F.update(this.fanVisual,data).name);},
  async refreshFan(){
   if(this.fanBusy||this.disposed)return;this.fanBusy=true;
@@ -235,9 +242,9 @@ return view.extend({
  async sample(){
   if(this.sampling||this.disposed)return;this.sampling=true;
   try{
-   const [current,stock]=await Promise.all([C.rates().catch(()=>null),realtime().catch(()=>null)]);
+   const [current,stock]=await Promise.all([C.rates().catch(()=>null),realtime(true).catch(()=>null)]);
    if(this.disposed)return;
-   if(stock){this.stock=stock;this.paintFrequency(stock.cpu);this.paintCell(this.data);}
+   if(stock){this.stock=stock;this.paintFrequency(stock.cpu);this.paintCell(this.data);this.paintDeviceLists(stock);}
    if(current){const rate=C.delta(this.previous,current),cached=rate?null:recentRate(readRateCache(),current);
     this.paintRates(current,rate||cached,C.cpu(this.previous?.cpu,current.cpu),!rate&&!!cached);this.previous=current;}
   }finally{this.sampling=false;}
@@ -295,11 +302,7 @@ return view.extend({
   this.set('qci',qos?.qci??'--');
   this.q('qci').title=qos?.cid!=null?'CID '+qos.cid+' · '+(qos.apn||''):'当前数据承载没有返回可确认的 QoS 等级';
   this.set('reg',cell?.health?.registered?'已注册':cell?'未注册':'--');
-  const markup=stockDashboard.currentCellRows(current);
-  if(this.cellTable._fhdHtml!==markup){
-   this.cellTable.innerHTML=markup;
-   this.cellTable._fhdHtml=markup;
-  }
+  this.setMarkup(this.cellTable,stockDashboard.currentCellRows(current));
  },
  paint(data){
   const systemCpu=C.cpu(this.systemTicks,data.cpu_ticks);this.systemTicks=data.cpu_ticks;
@@ -335,16 +338,28 @@ return view.extend({
   this.set('conntrack',this.pair(data.conntrack?.count,data.conntrack?.maximum));this.set('lanip',address(data.lan?.['ipv4-address']));
   this.set('fwos',data.release?.match(/DISTRIB_DESCRIPTION=['"]([^'"]+)/)?.[1]||data.release);this.set('model',data.model);this.set('modem',m.updated?'在线':'未取得状态');this.set('carr',m.operator);this.set('plmn',m.plmn);
   this.paintIdentity();
-  const leases=data.leases||[],clients=data.clients||[];this.set('wcl',clients.length+' 台');this.set('wleases',leases.length+' 条');
-  const client=(name,detail)=>E('div',{'class':'mud-cli'},[E('div',{'class':'t'},E('b',{},name)),E('div',{'class':'s'},detail)]);
-  this.q('clist').replaceChildren(...clients.map(c=>{const l=leases.find(l=>l.mac?.toLowerCase()===c.mac?.toLowerCase());return client((l?.hostname&&l.hostname!=='*'?l.hostname:l?.address)||c.mac,[l?.address,c.mac,C.value(c.signal,' dBm'),'↑'+C.value(c.rx_kbit==null?null:(c.rx_kbit/1000).toFixed(1),' Mbps'),'↓'+C.value(c.tx_kbit==null?null:(c.tx_kbit/1000).toFixed(1),' Mbps')].filter(Boolean).join(' · '));}));
-  this.q('leases').replaceChildren(...leases.map(l=>client((l.hostname&&l.hostname!=='*'?l.hostname:l.address),[l.address,l.mac,l.expires==null?'剩余时间未获取':l.expires===0?'永久':C.elapsed(Math.max(0,l.expires-Date.now()/1000))].join(' · '))));
   const requestAge=Date.now()/1000-data.radio_request?.updated,readExpired=data.radio_request?.status==='reading' && !(requestAge>=0 && requestAge<130);
   this.q('slow-progress').textContent=(readExpired?'后台读取未完成':data.radio_request?.message) || (data.initializing?'后台正在采集状态':data.collector_stale?'后台采集暂未更新，当前显示缓存数据':'');
   this.q('btn-modem').disabled=data.modem_restart==='running';
   if(data.modem_restart==='failed')this.q('slow-progress').textContent='模组协议栈重启失败，请查看模组重启日志';
   if(data.radio_details?.stale || data.cells?.stale)this.q('slow-progress').textContent+=' · 显示上次有效数据，后台继续更新';
   this.q('btn-data').classList.toggle('on',!!n.up);this.q('btn-radio').classList.toggle('on',/STATE_ON/.test(m.radio||''));this.q('btn-wifi').classList.toggle('on',wireless.some(w=>w.up));
+ },
+ setMarkup(node,markup){
+  if(node._fhdHtml!==markup){node.innerHTML=markup;node._fhdHtml=markup;}
+ },
+ paintDeviceLists(stock){
+  if(stock?.wireless)sharedWireless.accept(stock.wireless);
+  else this.paintClients(sharedWireless.cached());
+  const lan=stock?.lan;
+  this.set('wleases',lan?.leases==null?'--':lan.leases+' 条');
+  this.setMarkup(this.q('leases'),stockDashboard.dhcpLeaseRows(lan));
+ },
+ paintClients(frame){
+  let wifi=frame?.wifi;
+  if(wifi?.boot_id&&this.stock?.boot_id&&wifi.boot_id!==this.stock.boot_id)wifi=null;
+  this.set('wcl',wifi?.clients_n==null?'正在更新':wifi.clients_n+' 台');
+  this.setMarkup(this.q('clist'),stockDashboard.wifiClientRows(wifi));
  },
  paintIdentity(){
   const m=this.identity||this.data.modem||{};

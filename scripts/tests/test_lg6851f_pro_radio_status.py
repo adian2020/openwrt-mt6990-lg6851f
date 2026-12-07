@@ -34,6 +34,8 @@ function atrun(cmd) {
 let files = { '/proc/sys/kernel/random/boot_id': 'test-boot' }, mtimes = {}, commands = [], jobs = [];
 function system(cmd) { push(jobs, cmd); return 0; }
 function readfile(path) { return files[path] ?? null; }
+function glob(path) { return []; }
+function wireless_peek() { return {source:'wireless-management',wifi:{boot_id:'test-boot',clients_n:0,clients:[]}}; }
 function access(path) { return path in files; }
 function stat(path) { return access(path) ? {mtime:mtimes[path]??time()} : null; }
 function writefile(path, value) { files[path] = value; return length(value); }
@@ -45,6 +47,26 @@ function rename(from, to) { files[to] = files[from]; delete files[from]; return 
             )
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
+
+    def test_realtime_device_lists_are_the_stock_cached_sources(self):
+        result = self.run_radio(r'''
+files[SAMPLER]=sprintf('0 %.3f',monotonic()-1);
+files[LEASES]=sprintf('%d 02:00:00:00:00:01 192.168.1.20 Test *',time()+3600);
+let rows=leases_list();
+files[LIVE]=sprintf('%J',{info:{lan:{leases:length(rows),list:rows}}});
+delete files[LEASES];
+let base=methods.realtime.call({args:{}});
+let lists=methods.realtime.call({args:{device_lists:true}});
+printf('%J',{base,lists,jobs});
+''')
+        self.assertNotIn('lan', result['base'])
+        self.assertNotIn('wireless', result['base'])
+        self.assertEqual(result['lists']['wireless']['source'], 'wireless-management')
+        self.assertEqual(result['lists']['lan']['leases'], 1)
+        row = result['lists']['lan']['list'][0]
+        self.assertEqual((row['host'], row['ip']), ('Test', '192.168.1.20'))
+        self.assertGreater(row['left'], 3590)
+        self.assertEqual(result['jobs'], [])
 
     def test_extended_lte_cesq_uses_eps_even_with_old_nr_hint(self):
         result = self.run_radio(r'''

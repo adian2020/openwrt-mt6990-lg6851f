@@ -413,13 +413,7 @@ return view.extend({
         Object.keys(wireless).forEach(function(key) { M.set(key, wireless[key]); });
 		M.set('wcl', wf.clients_n != null ? _('%s clients').format(wf.clients_n) : '正在更新');
 
-        M.html('clist',(wf.clients||[]).map(function(cl){
-            var level=cl.signal!=null?(cl.signal>=-55?'excellent':cl.signal>=-67?'good':cl.signal>=-80?'fair':'poor'):'unknown';
-            var band=cl.band?M.esc(cl.band.replace(' GHz','G')):'';
-            return '<div class="fhd-lease fhd-client"><div><b title="'+M.esc(cl.host||cl.ip||cl.mac||'未知设备')+'">'+M.esc(cl.host||cl.ip||cl.mac||'未知设备')+'</b><span>'+M.esc(cl.ip||'--')+'</span></div>'+
-                '<div><small>'+M.esc(cl.mac||'--')+'</small><small class="fhd-client-signal" style="color:'+M.qCol(level)+'">'+(cl.signal!=null?M.esc(cl.signal)+' dBm':'--')+'</small></div>'+
-                '<div class="fhd-client-rates"><small>↑ '+M.esc(cl.tx||'--')+' / ↓ '+M.esc(cl.rx||'--')+'</small><small>'+band+(cl.ifname?' · '+M.esc(cl.ifname):'')+'</small></div></div>';
-        }).join('')||'<div class="fhd-note">'+(wf.clients_n==null?'正在读取无线客户端…':'当前没有已关联的无线客户端。')+'</div>');
+        M.html('clist',common.wifiClientRows(wf));
 
     },
 
@@ -765,10 +759,7 @@ return view.extend({
 
 		/* Recent DHCP leases: shows who has been here even when nobody is connected */
 
-  var leaseList=(i.lan && i.lan.list) || [];
-  M.html('leases',leaseList.length ? leaseList.slice(0,8).map(function(l){
-   return '<div class="fhd-lease"><div><b title="'+M.esc(l.host || l.ip || '未知设备')+'">'+M.esc(l.host || l.ip || '未知设备')+'</b><span>'+M.esc(l.ip || '')+'</span></div><div><small>'+M.esc(l.mac || '')+'</small><small>DHCP</small></div><div class="fhd-client-rates"><small>剩余租期</small><small>'+(l.left>=3600?Math.round(l.left/3600)+' 小时':Math.max(0,Math.round(l.left/60))+' 分钟')+'</small></div></div>';
-  }).join('') : '<div class="fhd-note">暂无 DHCP 租约</div>');
+  M.html('leases',common.dhcpLeaseRows(i.lan));
 
 
 		}

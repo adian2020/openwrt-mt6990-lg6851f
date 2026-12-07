@@ -37,10 +37,6 @@ html.mud-bootstrap-theme{--surface:var(--background-color-high);--surface-sunken
 .mud-sec>h3{margin:16px 0 10px;font-size:.7rem;font-weight:600;color:var(--text-muted,var(--text-light,#787d85));letter-spacing:.08em}
 .mud-sec>h3::before{content:'';display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--brand,var(--primary,#2f7bf6));margin-right:7px;vertical-align:1px}
 .mud-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:0 28px}
-.mud-client-cols{grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px 28px;margin-top:16px;align-items:start}
-.mud-client-cols>div{min-width:0}
-.mud-client-cols .mud-cli .t{flex-wrap:wrap;overflow-wrap:anywhere}
-.mud-client-cols .mud-cli .s{overflow-wrap:anywhere}
 .mud-body>.mud-sec+.mud-sec{border-top:1px dashed color-mix(in oklab,var(--hairline,var(--border,#ddd)) 60%,transparent);margin-top:14px;padding-top:2px}
 /* 首屏骨架：卡片正常占位，只让待填字段呼吸；第一份快照到达后停止。 */
 @keyframes mudpulse{0%,100%{opacity:1}50%{opacity:.35}}
@@ -121,9 +117,6 @@ html.mud-bootstrap-theme{--surface:var(--background-color-high);--surface-sunken
 .mud-table td{text-align:right;padding:3px 6px;border-bottom:1px dashed color-mix(in oklab,var(--hairline,var(--border,#ddd)) 5%,transparent)}
 .mud-table th:first-child,.mud-table td:first-child{text-align:left}
 .mud-scroll{max-height:230px;overflow:auto;border:1px solid color-mix(in oklab,var(--hairline,var(--border,#ddd)) 45%,transparent);border-radius:var(--radius-base,.5rem);padding:4px}
-.mud-cli{padding:4px 8px;border-radius:var(--radius-base,.5rem);border:1px solid color-mix(in oklab,var(--hairline,var(--border,#ddd)) 55%,transparent);margin-bottom:5px}
-.mud-cli .t{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
-.mud-cli .s{font-size:.72rem;color:var(--text-muted,var(--text-light,#888));font-variant-numeric:tabular-nums;margin-top:1px}
 /* ---- 聊天式短信 ---- */
 .mud-chat{display:flex;gap:12px;min-height:420px}
 .mud-convs{flex:0 0 240px;overflow:auto;max-height:520px}
