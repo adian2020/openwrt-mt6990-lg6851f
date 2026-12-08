@@ -4,6 +4,13 @@
 
 <!-- firmware-history -->
 
+<!-- release:stock-accel-port-v2.3.3 -->
+## v2.3.3 · cloud-build-stock-accel-port 正式版（构建 48001042130）
+
+发布时间 2026-12-08 15:03:49 UTC · [Release](https://github.com/adian2020/openwrt-mt6990-lg6851f/releases/tag/stock-accel-port-v2.3.3) · [源码 998dc5d](https://github.com/adian2020/openwrt-mt6990-lg6851f/commit/998dc5d86810a3db0c4505774529fa9332726364)
+
+- 同批签名 APK 软件源加入 Docker 管理、简体中文包及所需运行时和内核模块，供按需安装。
+
 <!-- release:stock-accel-port-v2.3.2 -->
 ## v2.3.2 · cloud-build-stock-accel-port 实验固件（构建 47986703970）
 
