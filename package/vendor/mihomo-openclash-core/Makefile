@@ -4,7 +4,7 @@ PKG_NAME:=mihomo-openclash-core
 PKG_VERSION:=20261122.173544_alpha0
 PKG_UPSTREAM_VERSION:=alpha-smart-1348c4d
 PKG_UPSTREAM_COMMIT:=1348c4d2dee81f6941443b3d8b8a78a602b3d89c
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 PKG_SOURCE:=mihomo-linux-arm64-$(PKG_UPSTREAM_VERSION).gz
 PKG_SOURCE_URL:=https://github.com/vernesong/mihomo/releases/download/Prerelease-Alpha/
 PKG_HASH:=dcad18c01c007ad0e1f74fc05f2a044689ecd0944d7ec838bed466f22922851b
@@ -38,10 +38,11 @@ define Build/Compile
 endef
 
 define Package/mihomo-openclash-core/install
-	$(INSTALL_DIR) $(1)/usr/lib/mihomo-openclash $(1)/etc/openclash/core $(1)/etc/uci-defaults
-	$(INSTALL_BIN) ./files/etc/uci-defaults/99-lg6851f-smart-core $(1)/etc/uci-defaults/
+	$(INSTALL_DIR) $(1)/usr/lib/mihomo-openclash $(1)/usr/libexec $(1)/etc/openclash/core $(1)/etc/uci-defaults
+	$(INSTALL_BIN) ./files/etc/uci-defaults/zz-lg6851f-smart-core $(1)/etc/uci-defaults/
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/mihomo.gz $(1)/usr/lib/mihomo-openclash/mihomo.gz
-	$(INSTALL_BIN) ./files/clash_meta $(1)/etc/openclash/core/clash_meta
+	$(INSTALL_BIN) ./files/clash_meta $(1)/usr/libexec/lg6851f-openclash-smart-core
+	$(LN) /usr/libexec/lg6851f-openclash-smart-core $(1)/etc/openclash/core/clash_meta
 endef
 
 define Package/mihomo-openclash-core/postinst

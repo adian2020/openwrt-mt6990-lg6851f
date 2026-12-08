@@ -95,6 +95,7 @@ jobs:
           python3 scripts/tests/test_lg6851f_radio_setup.py AutoAPNContinueTest
           python3 scripts/tests/test_lg6851f_band_verify.py
           python3 scripts/tests/test_lg6851f_pro_wireless_start.py pro-source
+          python3 scripts/tests/test_lg6851f_network_defaults.py
           cp .config "$RUNNER_TEMP/lg6851f.config"
           test "$(git -C package/vendor/luci-app-homeproxy rev-parse HEAD)" = "$HOMEPROXY_REVISION"
           # The runner explicitly selects full sing-box. Keep the APK dependency
@@ -102,6 +103,16 @@ jobs:
           git -C package/vendor/luci-app-homeproxy apply \
             "$GITHUB_WORKSPACE/package/lg6851f/pro-material/homeproxy-sing-box.patch"
           ./scripts/feeds update -a
+          # Keep the re-installable network APK on the same menus and views as the image.
+          luci_network=feeds/luci/modules/luci-mod-network
+          menu=usr/share/luci/menu.d/luci-mod-network.json
+          git -C pro-source show "$PRO_BUILD_REVISION:files/$menu" > "$luci_network/root/$menu"
+          views=htdocs/luci-static/resources/view/network
+          for view in interfaces_mbss_v20261027_81 wireless_mbss_v20261027_86b; do
+            git -C pro-source show "$PRO_BUILD_REVISION:files/www/luci-static/resources/view/network/$view.js" \
+              > "$luci_network/$views/$view.js"
+          done
+          rm -f -- "$luci_network/$views/interfaces.js" "$luci_network/$views/wireless.js"
           cp "$RUNNER_TEMP/lg6851f.config" .config
           if grep -Eq '^CONFIG_PACKAGE_mihomo-alpha=[ym]$' .config; then
             echo 'ERROR: mihomo-alpha needs a Kconfig compatibility fix before enabling'
@@ -324,10 +335,22 @@ jobs:
           core_hash="$(sed -n 's/^PKG_HASH:=//p' package/vendor/mihomo-openclash-core/Makefile)"
           unsquashfs -cat "$rootfs" usr/lib/mihomo-openclash/mihomo.gz |
             sha256sum -c <(printf '%s  -\n' "$core_hash")
-          unsquashfs -cat "$rootfs" etc/openclash/core/clash_meta |
+          unsquashfs -cat "$rootfs" usr/libexec/lg6851f-openclash-smart-core |
             cmp - package/vendor/mihomo-openclash-core/files/clash_meta
-          unsquashfs -cat "$rootfs" etc/uci-defaults/99-lg6851f-smart-core |
-            cmp - package/vendor/mihomo-openclash-core/files/etc/uci-defaults/99-lg6851f-smart-core
+          unsquashfs -ll "$rootfs" etc/openclash/core/clash_meta |
+            grep -F '/etc/openclash/core/clash_meta -> /usr/libexec/lg6851f-openclash-smart-core'
+          test "$(find "${roots[0]}/etc/openclash/core" -mindepth 1 -maxdepth 1 -printf '%f\n')" = clash_meta
+          unsquashfs -cat "$rootfs" etc/uci-defaults/zz-lg6851f-smart-core |
+            cmp - package/vendor/mihomo-openclash-core/files/etc/uci-defaults/zz-lg6851f-smart-core
+          unsquashfs -cat "$rootfs" etc/uci-defaults/96-lg6851f-flow-offload |
+            cmp - package/lg6851f/pro-material/flow-offload-defaults.sh
+          unsquashfs -cat "$rootfs" etc/uci-defaults/90-lg6851f-network |
+            cmp - files/etc/uci-defaults/90-lg6851f-network
+          for retired in www/luci-static/resources/view/network/{wireless,interfaces}.js \
+                         usr/bin/ql_speed_monitor_mgr usr/lib/libql_speed_monitor.so; do
+            test ! -e "${roots[0]}/$retired"
+            test ! -L "${roots[0]}/$retired"
+          done
           test -x "${roots[0]}/usr/sbin/tailscaled"
           test -x "${roots[0]}/usr/sbin/tailscale"
           for path in usr/share/luci/menu.d/luci-app-tailscale-community.json usr/share/rpcd/acl.d/luci-app-tailscale-community.json; do

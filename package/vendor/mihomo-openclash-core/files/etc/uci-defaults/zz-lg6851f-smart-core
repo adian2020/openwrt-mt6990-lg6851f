@@ -1,0 +1,35 @@
+#!/bin/sh
+set -e
+
+revision=alpha-smart-1348c4d
+wrapper=/usr/libexec/lg6851f-openclash-smart-core
+core_dir=/etc/openclash/core
+core="$core_dir/clash_meta"
+
+[ -x "$wrapper" ] && [ -n "$(uci -q get openclash.config)" ] || exit 1
+
+# An upgrade archive may contain a core or an older launcher. Always check the
+# installed file, including same-version upgrades with a saved revision marker.
+[ ! -L "$core_dir" ] || rm -f -- "$core_dir"
+mkdir -p "$core_dir"
+if [ "$(readlink "$core" 2>/dev/null || :)" != "$wrapper" ]; then
+	temporary="$(mktemp -d "$core_dir/.lg6851f-smart.XXXXXX")"
+	trap 'rm -f -- "$temporary/clash_meta"; rmdir "$temporary"' EXIT
+	ln -s "$wrapper" "$temporary/clash_meta"
+	mv -fT "$temporary/clash_meta" "$core"
+fi
+rm -f -- "$core_dir/clash" "$core_dir/clash_tun" "$core_dir/clash_dev" "$core".before-* "$core".new.*
+# OpenClash recreates its own launch symlink on start.
+if [ -f /etc/openclash/clash ] && [ ! -L /etc/openclash/clash ]; then
+	rm -f -- /etc/openclash/clash
+fi
+
+# An Oix token overrides Smart in the OpenClash launcher.
+if uci -q get openclash.config.oix_token >/dev/null; then
+	uci delete openclash.config.oix_token
+fi
+uci set openclash.config.smart_enable='1'
+uci set openclash.config.core_type='Smart'
+uci set openclash.config.release_branch='alpha'
+uci set "openclash.config.lg6851f_smart_core=$revision"
+uci commit openclash

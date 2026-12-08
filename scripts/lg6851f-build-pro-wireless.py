@@ -23,8 +23,7 @@ NETWORK_RESOURCES = (
     "lg6851f/wireless_v20261019_2.js", "lg6851f/wireless_v20261023_53.js",
     "tools/network.js", "tools/bridgevlan.js", "tools/dnsrecordhandlers.js",
     "tools/firewall.js", "tools/widgets.js",
-    "view/network/interfaces.js", "view/network/interfaces_mbss_v20261027_81.js",
-    "view/network/wireless.js", "view/network/wireless_mbss_v20261027_86b.js",
+    "view/network/interfaces_mbss_v20261027_81.js", "view/network/wireless_mbss_v20261027_86b.js",
     "view/network/switch.js", "view/network/switch-vlan.js", "view/network/switch-vlan.css",
     "view/network/routes.js", "view/network/dhcp.js", "view/network/dns.js",
     "view/network/diagnostics.js", "view/network/turboacc-lg6851f.js",
@@ -45,6 +44,9 @@ NETWORK_RUNTIME = (
     "usr/share/rpcd/ucode/luci", "usr/share/rpcd/ucode/luci.turboacc",
     "usr/share/rpcd/ucode/lg6851f.wifi_power", "usr/share/ucode/fw4.uc",
 ) + tuple(f"www/luci-static/resources/{path}" for path in NETWORK_RESOURCES)
+RETIRED_NETWORK_VIEWS = tuple(
+    f"www/luci-static/resources/view/network/{name}.js" for name in ("interfaces", "wireless")
+)
 BASE_MENU = "usr/share/luci/menu.d/luci-base.json"
 NETWORK_MENU = "usr/share/luci/menu.d/zz-lg6851f-pro-network.json"
 PRO_CONTROL_RUNTIME = (
@@ -394,7 +396,7 @@ def prepare_turboacc(path):
         ' /etc/init.d/firewall reload\n':
             ' if ! result=$(/etc/init.d/firewall reload 2>&1); then printf "%s\\n" "$result"; exit 1; fi\n',
     }
-    # A fresh firewall need not contain either disabled-offload option.
+    # Saved firewall configurations may omit one or both offload options.
     for key in ('flow_offloading', 'flow_offloading_hw'):
         replacements[f'$(uci -q get \'firewall.@defaults[0].{key}\')'] = (
             f'$(uci -q get \'firewall.@defaults[0].{key}\' || echo 0)')
@@ -620,10 +622,12 @@ def stage_image(args, sources, environment):
 
     materials = ROOT / "package/lg6851f/pro-material"
     stage_pro_controls(payload, materials)
+    flow_defaults = "etc/uci-defaults/96-lg6851f-flow-offload"
     for filename, where in (("vendor618-prepare.init", "etc/init.d/lg6851f-vendor618-prepare"),
                             ("prepare-vendor-wireless.sh", "usr/sbin/lg6851f-prepare-vendor-wireless"),
                             ("pro-network-diag.init", "etc/init.d/lg6851f-pro-network-diag"),
-                            ("pro-network-diag.sh", "usr/sbin/lg6851f-pro-network-diag")):
+                            ("pro-network-diag.sh", "usr/sbin/lg6851f-pro-network-diag"),
+                            ("flow-offload-defaults.sh", flow_defaults)):
         shutil.copyfile(materials / filename, payload / where)
         (payload / where).chmod(0o755)
     rc = payload / "etc/rc.d"
@@ -636,6 +640,13 @@ def stage_image(args, sources, environment):
         (rc / (order + name)).symlink_to(f"../init.d/{name}")
     preferences = "etc/uci-defaults/97-lg6851f-pro-preferences"
     managed = (*IMAGE_RUNTIME, *PRO_CONTROL_RUNTIME, *CLOUD_UI_RUNTIME, NETWORK_MENU, STATUS_MENU,
+               flow_defaults, "etc/uci-defaults/90-lg6851f-network",
+               "etc/uci-defaults/99-lg6851f-smart-core", "etc/uci-defaults/zz-lg6851f-smart-core",
+               "usr/libexec/lg6851f-openclash-smart-core", "usr/libexec/lg6851f-openclash-firewall",
+               "etc/init.d/openclash", "etc/uci-defaults/luci-openclash",
+               "usr/lib/mihomo-openclash/mihomo.gz", "etc/openclash/core", "etc/openclash/clash",
+               "usr/bin/ql_speed_monitor_mgr", "usr/lib/libql_speed_monitor.so",
+               *RETIRED_NETWORK_VIEWS,
                STATUS_ACL, SCAN_RESULTS, preferences, UPGRADE_EXCLUDES,
                "etc/uci-defaults/97-lg6851f-owner-ssh", "usr/share/lg6851f/owner-ssh-enrollment",
                "usr/sbin/lg6851f-prepare-vendor-wireless", "etc/init.d/lg6851f-vendor618-prepare",
@@ -684,6 +695,8 @@ def stage_image(args, sources, environment):
                             "-o", modules / filename], env=environment, check=True)
     shutil.copy2(args.work_dir / "lg6851f-hostapd", payload / "usr/sbin/lg6851f-hostapd")
     shutil.copytree(payload, args.image_overlay, dirs_exist_ok=True, symlinks=True)
+    for path in RETIRED_NETWORK_VIEWS:
+        (args.image_overlay / path).unlink(missing_ok=True)
 
 
 def main():

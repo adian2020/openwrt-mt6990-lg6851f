@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-BOOTSTRAP = ROOT/'package/vendor/lg6851f-modem-chain-only/files/etc/uci-defaults/90-lg6851f-network'
+BOOTSTRAP = ROOT/'files/etc/uci-defaults/90-lg6851f-network'
 
 
 class NetworkDefaultsTest(unittest.TestCase):
