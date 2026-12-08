@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "artifact_tag": "apk-lib-47986703970-1",
+  "board": "fiberhome,lg6851f",
+  "target": "mediatek/mt6990",
+  "source_sha": "f5a44bbf0712fc4683ea8ab1e86df6d4706cca61",
+  "snapshot": "47986703970-1",
+  "repository": "adian2020/openwrt-mt6990-lg6851f",
+  "architecture": "aarch64_cortex-a55_neon-vfpv4",
+  "repository_url": "https://raw.githubusercontent.com/adian2020/openwrt-mt6990-lg6851f/apk-lib-47986703970-1/47986703970-1/packages.adb"
+}
