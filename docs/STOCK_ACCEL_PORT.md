@@ -148,7 +148,7 @@ python3 scripts/lg6851f-build-pro-wireless.py \
 
 ## PRO 控制页与后台组件
 
-实验镜像已移除 Dockerman、Docker Engine、Docker Compose 和容器运行时。启动镜像签名前会核对 SquashFS 的实际长度和超级块声明的长度，超过 128 MiB 分区或输入已截断时终止构建。
+Docker 管理界面 `luci-app-dockerman`、中文包、Docker Engine、Docker Compose 和容器运行时由同批签名 APK 软件源提供，均为可选安装项。构建同时提供 Docker 所需的同内核模块，镜像保持精简。启动镜像签名前会核对 SquashFS 的实际长度和超级块声明的长度，超过 128 MiB 分区或输入已截断时终止构建。
 
 从固定 PRO 提交补齐独立风扇控制、CPU 三档、专用信道分析、无线客户端上联及连接路由、MLO 与功率档位迁移、无线缓存预热、电源插座服务和内存报告工具。信道扫描使用本次固件的 iwinfo 返回 PRO 扫描任务需要的 JSON。米家插座服务由用户自己的 `plug.json` 启用，随镜像提供公开二进制并检查目标动态库。
 

@@ -141,8 +141,8 @@ jobs:
             echo 'The vendor image must have exclusive ownership of the Wi-Fi hardware'
             exit 1
           fi
-          if grep -E '^CONFIG_PACKAGE_(docker|dockerd|docker-compose|containerd|runc|luci-app-dockerman|luci-i18n-dockerman-[^=]+)=[ym]$' .config; then
-            echo 'Docker packages must be excluded from this build'
+          if grep -E '^CONFIG_PACKAGE_(docker|dockerd|docker-compose|containerd|runc|luci-app-dockerman|luci-i18n-dockerman-[^=]+)=y$' .config; then
+            echo 'Docker packages must be installable from the APK library only'
             exit 1
           fi
           printf '%s\n' "$GITHUB_SHA" > files/etc/mt6990-firmware-id
@@ -161,6 +161,9 @@ jobs:
           cp "pro-source/$scan_patch" "$scan_patch"
           for package in nikki luci-app-nikki luci-i18n-nikki-zh-cn mihomo-meta; do
             grep -qx "CONFIG_PACKAGE_${package}=m" .config || { echo "Missing optional Pro service package $package"; exit 1; }
+          done
+          for package in kmod-veth kmod-ipt-physdev kmod-nf-ipvs; do
+            grep -Ex "CONFIG_PACKAGE_${package}=[ym]" .config >/dev/null || { echo "Missing Docker kernel dependency $package"; exit 1; }
           done
           for package in luci-app-openclash mihomo-openclash-core tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn; do
             grep -qx "CONFIG_PACKAGE_${package}=y" .config || { echo "Missing Pro service package $package"; exit 1; }
@@ -346,10 +349,15 @@ jobs:
             cmp - package/lg6851f/pro-material/flow-offload-defaults.sh
           unsquashfs -cat "$rootfs" etc/uci-defaults/90-lg6851f-network |
             cmp - files/etc/uci-defaults/90-lg6851f-network
-          for retired in www/luci-static/resources/view/network/{wireless,interfaces}.js \
-                         usr/bin/ql_speed_monitor_mgr usr/lib/libql_speed_monitor.so; do
-            test ! -e "${roots[0]}/$retired"
-            test ! -L "${roots[0]}/$retired"
+          for excluded in www/luci-static/resources/view/network/{wireless,interfaces}.js \
+                          usr/bin/ql_speed_monitor_mgr usr/lib/libql_speed_monitor.so \
+                          usr/bin/{docker,dockerd,containerd} usr/sbin/runc \
+                          usr/lib/docker/cli-plugins/docker-compose etc/init.d/dockerd \
+                          usr/share/luci/menu.d/luci-app-dockerman.json; do
+            if [ -e "${roots[0]}/$excluded" ] || [ -L "${roots[0]}/$excluded" ]; then
+              echo "Unexpected file in the firmware image: /$excluded" >&2
+              exit 1
+            fi
           done
           test -x "${roots[0]}/usr/sbin/tailscaled"
           test -x "${roots[0]}/usr/sbin/tailscale"
