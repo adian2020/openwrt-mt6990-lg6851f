@@ -50,7 +50,7 @@ class InboxTest(unittest.TestCase):
                 engine=engine.replace(prefix, str(root/prefix.strip('/'))+'/')
             (root/'cellular-engine.uc').write_text(engine.replace('/usr/bin/modem5g-at', str(root/'at')))
             (root/'tmp/lg6851f-modem-status.state').write_text('ICCID=test-sim\n')
-            (root/'state').write_text(json.dumps({'store':'ME','mode':'0','charset':'IRA'}))
+            (root/'state').write_text(json.dumps({'store':'MT','mode':'0','charset':'IRA'}))
             at=root/'at'
             at.write_text("""#!/usr/bin/python3
 import json, pathlib, sys
@@ -58,8 +58,12 @@ root=pathlib.Path(__file__).parent
 path=root/'state'
 state=json.loads(path.read_text())
 command=sys.argv[1]
+with (root/'calls').open('a') as log:
+    log.write(command+'\\n')
+incoming=(root/'incoming').read_text() if (root/'incoming').exists() else ''
 if command=='AT+CPMS?':
-    print(f'+CPMS: "{state["store"]}",1,20,"ME",1,20,"SM",1,20')
+    used=7+bool(incoming)
+    print(f'+CPMS: "{state["store"]}", {used}, 100, "SM", {used}, 50, "SM", {used}, 50')
 elif command=='AT+CMGF?':
     print('+CMGF: '+state['mode'])
 elif command=='AT+CSCS?':
@@ -69,6 +73,8 @@ elif command=='AT+CMGL="ALL"':
     rows=[(1,'SIM')]
     if state['store']=='ME':
         rows.append((2,'Device'))
+    elif incoming:
+        rows.append((3,incoming))
     for index, content in rows:
         print(f'+CMGL: {index},"REC UNREAD","10086","","26/12/08,12:00:00+00"')
         print(content.encode('utf-16-be').hex())
@@ -81,23 +87,40 @@ print('OK')
             at.chmod(0o700)
             script=root/'run.uc'
             script.write_text("""import * as E from './cellular-engine.uc';
-                for (let i=0; i<2; i++) {
-                    let result=E.sms_auto_sync();
-                    if (!result.ok) die(result.error);
-                }
+                import { readfile, writefile, unlink } from 'fs';
+                let state={}, result=E.sms_auto_sync(state);
+                if (!result.ok || result.skipped) die('Initial scan failed');
+                writefile(CALLS,'');
+                if (!E.sms_auto_sync(state).skipped || trim(readfile(CALLS))!='AT+CPMS?')
+                    die('Unchanged counts should only query CPMS');
+                writefile(INCOMING,'New SIM message');
+                result=E.sms_auto_sync(state);
+                if (!result.ok || result.skipped) die('Changed counts must trigger a full scan');
+                writefile(INCOMING,'Same count replacement');
+                if (!E.sms_auto_sync(state).skipped) die('Equal counts should use the fallback');
+                state.synced-=30;
+                writefile(CONTROL,'1');
+                writefile(CALLS,'');
+                if (!E.sms_auto_sync(state).skipped || readfile(CALLS)!='')
+                    die('Modem control must suspend background SMS queries');
+                unlink(CONTROL);
+                result=E.sms_auto_sync(state);
+                if (!result.ok || result.skipped) die('The periodic full scan must catch equal-count updates');
                 printf('%J', E.sms_get(''));
 """)
             cmd=[UCODE]
             if os.environ.get('UCODE_LIBRARY'):
                 cmd+=['-L',os.environ['UCODE_LIBRARY']]
+            for key,path in {'CALLS':'calls','INCOMING':'incoming','CONTROL':'tmp/lg6851f-modem-control.active'}.items():
+                cmd+=['-D',key+'='+json.dumps(str(root/path))]
             result=subprocess.run(cmd+[str(script)],capture_output=True,text=True,timeout=15)
             self.assertEqual(result.returncode,0,result.stderr)
             inbox=json.loads(result.stdout)
             self.assertEqual([(v['storage'],v['text']) for v in inbox['messages']],
-                             [('SM','SIM'),('ME','Device')])
+                             [('SM','SIM'),('ME','Device'),('SM','New SIM message'),('SM','Same count replacement')])
             snapshot=root/'tmp/lg6851fcell-jobs/inbox.json'
             self.assertEqual(set(json.loads(snapshot.read_text())['mailboxes']),{'ME','SM'})
             self.assertEqual(snapshot.stat().st_mode&0o777,0o600)
-            self.assertEqual(json.loads((root/'state').read_text()),{'store':'ME','mode':'0','charset':'IRA'})
+            self.assertEqual(json.loads((root/'state').read_text()),{'store':'MT','mode':'0','charset':'IRA'})
 
 if __name__=='__main__':unittest.main()

@@ -10,8 +10,9 @@ else if (ARGV[0] == 'sms-inbox') {
     let board = trim(readfile('/tmp/sysinfo/board_name') ?? '');
     if (index(['fiberhome,lg6851f', 'fiberhome_lg6851f'], board) < 0)
         exit(95);
+    let poll = {};
     for (;;) {
-        E.sms_auto_sync();
-        sleep(30000);
+        let result = E.sms_auto_sync(poll);
+        sleep(result.ok ? 5000 : 15000);
     }
 }

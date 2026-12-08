@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 'use strict';
-import {readfile,open,rename,unlink,mkdir,chmod,glob,popen} from 'fs';
+import {readfile,open,rename,unlink,mkdir,chmod,glob,popen,access,stat} from 'fs';
 import * as C from './cellular-core.uc';
 
 const DATA='/etc/lg6851f-cellular';
@@ -8,8 +8,14 @@ const POOL=DATA+'/sms.json';
 const JOBS='/tmp/lg6851fcell-jobs';
 const SMS_STATUS='/tmp/lg6851fcell-sms-status.json';
 const SMS_SNAPSHOT=JOBS+'/inbox.json';
+const SMS_FULL_INTERVAL=30;
 const SELF='/usr/libexec/lg6851f-cellular';
-function directories() {mkdir(DATA,0700);mkdir(JOBS,0700);chmod(DATA,0700);chmod(JOBS,0700);}
+function directories() {
+ for(let path in [DATA,JOBS]) {
+  if(stat(path)?.mode==0700)continue;
+  mkdir(path,0700);chmod(path,0700);
+ }
+}
 function quote(v) {return "'"+replace(''+v,"'","'\\''")+"'";}
 function read_json(path,fallback) {
  let raw=readfile(path);if(raw==null)return fallback;
@@ -59,10 +65,17 @@ export function sms_delete(id,clear) {
 function sms_identity() {
  return match(readfile('/tmp/lg6851f-modem-status.state')??'',/(^|\n)ICCID=([^\r\n]+)/)?.[2] ?? null;
 }
-function collect_sms(storages) {
+function collect_sms(storages,poll) {
  let previous=at('AT+CPMS?');
- let storage=match(previous.output,/\+CPMS:\s*"([A-Z]+)"/)?.[1];
- if(!at_ok(previous) || !storage)return {ok:0,error:'无法读取原短信存储位置'};
+ let reading=match(previous.output,/(^|\n)\+CPMS:[ \t]*("[A-Z]+"[^\r\n]*)/)?.[2];
+ let fields=reading ? C.csv(reading) : [];
+ let storage=fields[0],counts=null;
+ if(!at_ok(previous) || !match(storage??'',/^[A-Z]+$/))return {ok:0,error:'无法读取原短信存储位置'};
+ if(length(fields)==9 && match(join(',',fields),/^([A-Z]+,[0-9]+,[0-9]+,){2}[A-Z]+,[0-9]+,[0-9]+$/))
+  counts=join(',',fields);
+ // Compare the configured read, write and receive stores without selecting
+ // another mailbox. An incomplete reply still permits the periodic full scan.
+ if(poll && (counts==null || counts==poll.counts))return {ok:1,skipped:true};
  let mode=at('AT+CMGF?'),charset=at('AT+CSCS?');
  let old_mode=match(mode.output,/\+CMGF:\s*([01])/),old_charset=match(charset.output,/\+CSCS:\s*"([A-Za-z0-9_-]+)"/);
  if(!at_ok(mode) || !at_ok(charset) || !old_mode || !old_charset)
@@ -81,12 +94,14 @@ function collect_sms(storages) {
  let restored=[at('AT+CPMS="'+storage+'"'),at('AT+CSCS="'+old_charset[1]+'"'),at('AT+CMGF='+old_mode[1])];
  if(!at_ok(restored[0]) || !at_ok(restored[1]) || !at_ok(restored[2]))
   return {ok:0,error:'模组未确认恢复原短信设置'};
- return length(keys(mailboxes)) ? {ok:1,mailboxes} : {ok:0,error:'暂时无法读取短信存储'};
+ return length(keys(mailboxes)) ? {ok:1,mailboxes,counts} : {ok:0,error:'暂时无法读取短信存储'};
 }
-function sms_sync(storage,force) {
+function sms_sync(storage,force,poll) {
  let sim=sms_identity(),automatic=storage=='AUTO';
- let scan=with_lock('sms-modem',() => collect_sms(automatic?['SM','ME']:[storage]),false,'/var/lock/lg6851f-sms-operation.lock');
- if(!scan.ok)return scan;
+ let now=clock(true)[0],age=now-(poll?.synced??-SMS_FULL_INTERVAL);
+ let probe=poll && poll.sim==sim && age>=0 && age<SMS_FULL_INTERVAL ? poll : null;
+ let scan=with_lock('sms-modem',() => collect_sms(automatic?['SM','ME']:[storage],probe),false,'/var/lock/lg6851f-sms-operation.lock');
+ if(!scan.ok || scan.skipped)return scan;
  if(sim!=sms_identity())return {ok:0,error:'SIM 身份已变化，请稍后同步'};
  if(automatic)atomic(SMS_SNAPSHOT,{sim,sampled:clock(true)[0],mailboxes:scan.mailboxes});
  let pool=read_json(POOL,C.sms_new()),rows=[];
@@ -98,10 +113,18 @@ function sms_sync(storage,force) {
   pool.updated=time();
   atomic(POOL,pool);
  }
+ if(poll) {
+  poll.sim=sim;
+  poll.counts=scan.counts;
+  // Sampled before the scan so arrivals during its AT reads are seen again.
+  poll.synced=now;
+ }
  return {ok:1,storage,found:length(rows),total:length(pool.messages),full:length(pool.messages)>=2000};
 }
-export function sms_auto_sync() {
- return with_lock('sms',() => sms_sync('AUTO',false),false);
+export function sms_auto_sync(poll) {
+ if(access('/tmp/lg6851f-modem-control.active') ||
+    access('/var/lock/lg6851f-modem-recovery.lock'))return {ok:1,skipped:true};
+ return with_lock('sms',() => sms_sync('AUTO',false,poll),false);
 }
 function sms_send(number,text) {
  let pool=read_json(POOL,C.sms_new());
