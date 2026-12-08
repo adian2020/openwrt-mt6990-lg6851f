@@ -4,6 +4,15 @@
 
 <!-- firmware-history -->
 
+<!-- release:stock-accel-port-v2.3.2 -->
+## v2.3.2 · cloud-build-stock-accel-port 实验固件（构建 47986703970）
+
+发布时间 2026-12-08 05:53:03 UTC · [Release](https://github.com/adian2020/openwrt-mt6990-lg6851f/releases/tag/stock-accel-port-v2.3.2) · [源码 f5a44bb](https://github.com/adian2020/openwrt-mt6990-lg6851f/commit/f5a44bbf0712fc4683ea8ab1e86df6d4706cca61)
+
+- PRO 厂商无线与网络运行层、HNAT/PPE/WED、A/B 独立签名和同批 APK 源。
+- 恢复状态与小区、短信转发、流量管理、风扇及看板。加入 Tailscale、HomeProxy、OpenClash Smart。
+- 默认 EHT160 和软硬件分载，移除旧网络页面、旧核心和停用的测速文件，修复构建时的 Smart 核心链接校验。完整移植与更新记录见 Release。
+
 <!-- release:v1.0.21 -->
 ## v1.0.21
 
