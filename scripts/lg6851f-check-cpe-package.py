@@ -209,7 +209,7 @@ if args.rootfs:
     required(root/'usr/bin/iwinfo',executable=True)
     required(root/'usr/sbin/miniupnpd',executable=True)
     required(assets/'view/upnp/upnp.js')
-    required(root/'etc/openclash/core/clash_meta')
+    required(root/'etc/openclash/core/clash_meta',executable=True)
     required(root/'usr/bin/curl',executable=True)
     required(root/'usr/bin/sha256sum',executable=True)
     for module in ['fs','uci','ubus','uloop','digest','nl80211']:
