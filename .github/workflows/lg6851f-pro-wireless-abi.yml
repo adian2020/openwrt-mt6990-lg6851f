@@ -103,6 +103,7 @@ jobs:
           git -C package/vendor/luci-app-homeproxy apply \
             "$GITHUB_WORKSPACE/package/lg6851f/pro-material/homeproxy-sing-box.patch"
           ./scripts/feeds update -a
+          git -C feeds/packages apply "$GITHUB_WORKSPACE/package/lg6851f/pro-material/dockerd-openwrt-init.patch"
           # Keep the re-installable network APK on the same menus and views as the image.
           luci_network=feeds/luci/modules/luci-mod-network
           menu=usr/share/luci/menu.d/luci-mod-network.json
@@ -322,9 +323,14 @@ jobs:
             unsquashfs -cat "$rootfs" "$runtime" | cmp - "files/$runtime"
           done
           for path in usr/share/luci/menu.d/luci-app-5gmodem.json usr/share/luci/menu.d/luci-app-fiberhome.json \
-                      usr/share/rpcd/acl.d/luci-app-5gmodem.json usr/share/rpcd/ucode/luci.modem5g; do
+                      usr/share/rpcd/acl.d/luci-app-5gmodem.json usr/share/rpcd/ucode/luci.modem5g \
+                      etc/init.d/lg6851f-sms-inbox usr/libexec/lg6851f-cellular \
+                      usr/share/ucode/lg6851f/cellular-engine.uc \
+                      www/luci-static/resources/view/modem5g/sms_v20261015_3.js; do
             unsquashfs -cat "$rootfs" "$path" | cmp - "files/$path"
           done
+          unsquashfs -cat "$rootfs" usr/libexec/lg6851f-sms-forward.uc |
+            cmp - package/vendor/luci-app-5gmodem/root/usr/libexec/lg6851f-sms-forward.uc
           for path in etc/config/lg6851f_wps_shortcuts etc/init.d/lg6851f-wps-shortcuts \
                       etc/hotplug.d/button/90-lg6851f-wps-shortcuts etc/rc.wps/00-lg6851f-shortcuts \
                       usr/libexec/lg6851f-wps-shortcuts.uc usr/libexec/lg6851f-wps-action.uc \
@@ -406,7 +412,7 @@ jobs:
           readelf -p .modinfo "$RUNNER_TEMP/pro-cake.ko" | grep -F 'vermagic=6.18.44 '
           for link in S18lg6851f_vendor_mlo_migrate S18lg6851f_power_tiers S19lg6851f-sta-uplink \
                       S20lg6851f-cpufreq S96lg6851f-fan-control S96lg6851f-power \
-                      S97lg6851f-wps-shortcuts S99lg6851f-wireless-warm; do
+                      S97lg6851f-sms-inbox S97lg6851f-wps-shortcuts S99lg6851f-wireless-warm; do
             unsquashfs -ll "$rootfs" "etc/rc.d/$link" | grep -F "/etc/rc.d/$link -> ../init.d/${link:3}"
           done
           for path in usr/bin/htop usr/bin/iperf3 usr/lib/uhttpd_ucode.so \

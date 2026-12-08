@@ -73,7 +73,8 @@ CLOUD_UI_RUNTIME = (
     "etc/init.d/lg6851f-cellular-traffic", "etc/rc.d/K08lg6851f-cellular-traffic",
     "etc/rc.d/S99lg6851f-cellular-traffic", "etc/init.d/lg6851f-traffic", "etc/rc.d/S96lg6851f-traffic",
     "etc/rc.d/K01lg6851f-traffic", "etc/init.d/lg6851f-sms-forward", "etc/rc.d/S98lg6851f-sms-forward",
-    "etc/rc.d/K10lg6851f-sms-forward", "etc/init.d/lg6851f-fan-control",
+    "etc/rc.d/K10lg6851f-sms-forward", "etc/init.d/lg6851f-sms-inbox",
+    "etc/rc.d/S97lg6851f-sms-inbox", "etc/rc.d/K10lg6851f-sms-inbox", "etc/init.d/lg6851f-fan-control",
     "etc/rc.d/S96lg6851f-fan-control", "etc/rc.d/K10lg6851f-fan-control", "usr/sbin/lg6851f-fan-control",
     "usr/share/rpcd/ucode/luci.pwmfan", "usr/share/rpcd/acl.d/luci-app-pwmfan.json",
     "usr/share/luci/menu.d/luci-app-pwmfan.json", "usr/share/rpcd/ucode/luci.modem5g",
@@ -89,7 +90,7 @@ CLOUD_UI_RUNTIME = (
     "dashboard", "dashboard-collect", "forward", "radio", "sms", "traffic-core", "net-counters", "cellular-engine", "cellular-core",
 )) + tuple(f"www/luci-static/resources/{path}.js" for path in (
     "modem5g/cellular_v3", "modem5g/cpe_v3", "modem5g/mu_v1", "modem5g/sms_mu_v1",
-    "view/modem5g/dashboard_v5", "view/modem5g/traffic_v2", "view/modem5g/forward_v2",
+    "view/modem5g/dashboard_v5", "view/modem5g/traffic_v2", "view/modem5g/forward_v2", "view/modem5g/sms_v20261015_3",
     "pwmfan/visual_v1", "view/pwmfan/panel_v8", "view/pwmfan/control_v6",
     "view/pwmfan/control_ui_v20261026_71",
     "view/pwmfan/control", "view/pwmfan/control_v4", "view/pwmfan/panel_v2",
@@ -370,14 +371,29 @@ def set_wireless_defaults(path):
     path.write_text(config.replace(donor_5g_width, "\toption htmode 'EHT160'\n"))
 
 
-def add_wifi_rate_generation(path):
+def add_luci_network_compat(path):
     source = path.read_text()
     method = "formatWifiRate:formatWifiRate,"
     if source.count(method) != 1:
         raise ValueError("固定 Pro 网络模块缺少速率格式化入口")
-    source = source.replace(method, method + r"""formatWifiRateGeneration(rate) {
+    source = source.replace(method, method + r"""
+    formatWifiRateGeneration(rate) {
         const generation = rate.eht ? 7 : rate.he ? 6 : rate.vht ? 5 : rate.ht ? 4 : null;
         return generation == null ? null : _('Wi-Fi %d').format(generation).replace(/ /g, '\xa0');
+    },
+    fetchFingerprints() {
+        if (!L.hasSystemFeature('ufpd'))
+            return Promise.resolve(null);
+        return rpc.declare({
+            object: 'fingerprint',
+            method: 'fingerprint',
+            expect: { '': {} }
+        })();
+    },
+    formatMACAddr(mac, fingerprints) {
+        const address = String(mac ?? '').toUpperCase();
+        const vendor = fingerprints?.[address.toLowerCase()]?.vendor;
+        return vendor ? '%s (%s)'.format(address, vendor) : address;
     },""")
     path.write_text(source)
 
@@ -614,7 +630,7 @@ def stage_image(args, sources, environment):
     # The Pro build turns the source rc wrapper into this init link at assembly.
     (args.work_dir / "network-runtime.txt").write_text("\n".join((*NETWORK_RUNTIME, NETWORK_MENU)) + "\n")
     set_wireless_defaults(payload / "etc/config/wireless")
-    add_wifi_rate_generation(payload / "www/luci-static/resources/network.js")
+    add_luci_network_compat(payload / "www/luci-static/resources/network.js")
     prepare_turboacc(payload / "usr/libexec/lg6851f-turboacc")
     prepare_qdisc(payload / "usr/sbin/lg6851f-qdisc")
     log_wireless_width(payload / "lib/netifd/wireless/vendor618.sh")

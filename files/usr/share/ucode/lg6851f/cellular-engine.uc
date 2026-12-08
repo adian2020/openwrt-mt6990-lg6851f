@@ -7,6 +7,7 @@ const DATA='/etc/lg6851f-cellular';
 const POOL=DATA+'/sms.json';
 const JOBS='/tmp/lg6851fcell-jobs';
 const SMS_STATUS='/tmp/lg6851fcell-sms-status.json';
+const SMS_SNAPSHOT=JOBS+'/inbox.json';
 const SELF='/usr/libexec/lg6851f-cellular';
 function directories() {mkdir(DATA,0700);mkdir(JOBS,0700);chmod(DATA,0700);chmod(JOBS,0700);}
 function quote(v) {return "'"+replace(''+v,"'","'\\''")+"'";}
@@ -55,30 +56,52 @@ export function sms_delete(id,clear) {
   pool.messages=retained;pool.updated=time();atomic(POOL,pool);return {ok:1};
  });
 }
-function sms_sync(storage,force) {
- let pool=read_json(POOL,C.sms_new()),previous=at('AT+CPMS?'),old='';
- let m=match(previous.output,/\+CPMS:\s*"([A-Z]+)"/);if(m)old=m[1];
- if(!old)return {ok:0,error:'无法读取原短信存储位置，未更改模组设置'};
- if(storage=='AUTO')storage=old;
+function sms_identity() {
+ return match(readfile('/tmp/lg6851f-modem-status.state')??'',/(^|\n)ICCID=([^\r\n]+)/)?.[2] ?? null;
+}
+function collect_sms(storages) {
+ let previous=at('AT+CPMS?');
+ let storage=match(previous.output,/\+CPMS:\s*"([A-Z]+)"/)?.[1];
+ if(!at_ok(previous) || !storage)return {ok:0,error:'无法读取原短信存储位置'};
  let mode=at('AT+CMGF?'),charset=at('AT+CSCS?');
  let old_mode=match(mode.output,/\+CMGF:\s*([01])/),old_charset=match(charset.output,/\+CSCS:\s*"([A-Za-z0-9_-]+)"/);
- if(!old_mode || !old_charset)return {ok:0,error:'无法读取短信模式，未更改模组设置'};
- let selected=at('AT+CPMS="'+storage+'"'),formatted=at('AT+CMGF=1'),encoded=at('AT+CSCS="UCS2"'),result={ok:0,error:'短信同步失败'};
- try {if(at_ok(selected) && at_ok(formatted) && at_ok(encoded)) {
-  let r=at('AT+CMGL="ALL"');
-  if(at_ok(r)) {
-   let rows=C.sms_parse(r.output,storage),changed=C.sms_merge(pool,rows,force);
-   pool.synced[storage]=time();
-   if(changed){pool.updated=time();atomic(POOL,pool);}
-   // Store sync time in RAM when no new message exists, to avoid idle writes.
-   result={ok:1,storage:storage,found:length(rows),total:length(pool.messages),full:length(pool.messages)>=2000};
+ if(!at_ok(mode) || !at_ok(charset) || !old_mode || !old_charset)
+  return {ok:0,error:'无法读取模组短信模式'};
+ let mailboxes={};
+ try {
+  if(at_ok(at('AT+CMGF=1')) && at_ok(at('AT+CSCS="UCS2"'))) {
+   for(let name in storages) {
+    // With a single CPMS argument only the read/delete store is selected.
+    if(!at_ok(at('AT+CPMS="'+name+'"')))continue;
+    let result=at('AT+CMGL="ALL"');
+    if(at_ok(result))mailboxes[name]=result.output;
+   }
   }
-  else result.error='模组未确认短信读取：'+substr(trim(r.output),0,160);
- }}catch(e){result={ok:0,error:''+e};}
- let restored=[at('AT+CPMS="'+old+'"'),at('AT+CSCS="'+old_charset[1]+'"'),at('AT+CMGF='+old_mode[1])];
+ } catch(e) { mailboxes={}; }
+ let restored=[at('AT+CPMS="'+storage+'"'),at('AT+CSCS="'+old_charset[1]+'"'),at('AT+CMGF='+old_mode[1])];
  if(!at_ok(restored[0]) || !at_ok(restored[1]) || !at_ok(restored[2]))
-  result={ok:0,error:'同步结束，但模组未确认恢复原短信设置；请稍后刷新',imported:result.total??null};
- return result;
+  return {ok:0,error:'模组未确认恢复原短信设置'};
+ return length(keys(mailboxes)) ? {ok:1,mailboxes} : {ok:0,error:'暂时无法读取短信存储'};
+}
+function sms_sync(storage,force) {
+ let sim=sms_identity(),automatic=storage=='AUTO';
+ let scan=with_lock('sms-modem',() => collect_sms(automatic?['SM','ME']:[storage]),false,'/var/lock/lg6851f-sms-operation.lock');
+ if(!scan.ok)return scan;
+ if(sim!=sms_identity())return {ok:0,error:'SIM 身份已变化，请稍后同步'};
+ if(automatic)atomic(SMS_SNAPSHOT,{sim,sampled:clock(true)[0],mailboxes:scan.mailboxes});
+ let pool=read_json(POOL,C.sms_new()),rows=[];
+ for(let name,raw in scan.mailboxes) {
+  for(let row in C.sms_parse(raw,name))push(rows,row);
+  pool.synced[name]=time();
+ }
+ if(C.sms_merge(pool,rows,force)) {
+  pool.updated=time();
+  atomic(POOL,pool);
+ }
+ return {ok:1,storage,found:length(rows),total:length(pool.messages),full:length(pool.messages)>=2000};
+}
+export function sms_auto_sync() {
+ return with_lock('sms',() => sms_sync('AUTO',false),false);
 }
 function sms_send(number,text) {
  let pool=read_json(POOL,C.sms_new());
@@ -107,7 +130,7 @@ export function queue(op,args) {
  if(op=='send' && (!match(args.number??'',/^\+?[0-9]{3,20}$/) || !match(args.text??'',/^[\x20-\x7e\r\n]{1,160}$/)))
   return {ok:0,error:'当前原厂发送接口支持 1–160 个 ASCII 可打印字符'};
  let pid=split(readfile('/proc/self/stat')??'0',' ')[0],id=''+time()+'-'+pid+sprintf('%09d',clock(true)[1]);
- for(let path in glob(JOBS+'/*')??[]) {
+ for(let path in glob(JOBS+'/[0-9]*')??[]) {
   let name=substr(path,length(JOBS)+1),stamp=C.number(split(name,'-')[0],0);
   if(time()-stamp>600)unlink(path);
  }
@@ -128,7 +151,7 @@ export function job_run(id) {
  let request=read_json(JOBS+'/'+id+'.request',null);if(!request)return;
  let result=with_lock('sms',function(){
   if(request.op=='sync')
-   return with_lock('sms-modem',() => sms_sync(request.args.storage,request.args.force),false,'/var/lock/lg6851f-sms-operation.lock');
+   return sms_sync(request.args.storage,request.args.force);
   return sms_send(request.args.number,request.args.text);
  });
  let status=read_json(SMS_STATUS,{});

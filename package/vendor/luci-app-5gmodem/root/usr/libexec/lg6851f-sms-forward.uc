@@ -8,6 +8,7 @@ import * as sms from 'lg6851f.sms';
 const CONFIG='lg6851f_sms_forward';
 const LEDGER='/etc/lg6851f-sms-forward/state.json';
 const STATUS='/tmp/lg6851f-sms-forward-status.json';
+const INBOX='/tmp/lg6851fcell-jobs/inbox.json';
 const TEST='/tmp/lg6851f-sms-forward-test';
 const RETRY='/tmp/lg6851f-sms-forward-retry';
 function quote(value) { return "'"+replace(''+value,"'","'\\''")+"'"; }
@@ -103,26 +104,50 @@ function cycle(config,dir) {
 	let source=readfile('/tmp/lg6851f-modem-status.state')||'', identity=match(source,/(^|\n)ICCID=([^\r\n]+)/);
 	if(!test&&!identity){status({state:'waiting_sim',message:'等待SIM身份与短信服务就绪'});return;}
 	let sim=hash(identity?identity[2]:'test',dir), revision=config.revision||'initial';
-	let messages=[], incomplete=0;
+	let mailboxes={}, incomplete=0;
 	if(!test) {
-		let code=system('/usr/bin/lg6851f-sms-list >'+quote(dir+'/list')+' 2>/dev/null');
-		if(code!=0){status({state:'source_unavailable',message:'短信接口暂不可用，稍后重试'});return;}
-		let parsed=forward.parse_sms(readfile(dir+'/list'));
-		if(parsed.error){status({state:'source_unavailable',message:parsed.error});return;}
-		messages=parsed.messages;incomplete=parsed.incomplete;
+		let snapshot=load_json(INBOX);
+		let age=clock(true)[0]-(snapshot?.sampled??-91);
+		if(snapshot?.sim!=identity[2] || age<0 || age>90){
+			status({state:'source_unavailable',message:'等待后台读取当前 SIM 的短信'});return;
+		}
+		let error='暂未读取到可用的短信存储';
+		for(let name in ['SM','ME']) {
+			if(!snapshot.mailboxes?.[name])continue;
+			let parsed=forward.parse_sms(snapshot.mailboxes[name]);
+			if(parsed.error){error=parsed.error;continue;}
+			mailboxes[name]=parsed.messages;incomplete+=parsed.incomplete;
+		}
+		if(!length(keys(mailboxes))){status({state:'source_unavailable',message:error});return;}
 	}
 	else {
 		unlink(TEST);
-		messages=[{from:'LG6851F',time:''+time(),text:'这是一条短信转发测试消息。',test,device:trim(readfile('/proc/sys/kernel/hostname')||'OpenWrt')}];
+		mailboxes.test=[{from:'LG6851F',time:''+time(),text:'这是一条短信转发测试消息。',test}];
 	}
 	// A test never replaces the real SIM's durable baseline.
 	if(!state || state.version!=1)state={version:1,source:null,jobs:{}};
-	let source_key=sim+':'+revision, first=state.source!=source_key, present={};
-	for(let message in messages) {
-		message.device=trim(readfile('/proc/sys/kernel/hostname')||'OpenWrt');
-		let key=hash(sprintf('%J',[sim,message.from,message.time,message.text,message.test||'']),dir);
-		present[key]=true;
-		if(!test&&first){state.jobs[key] ||= {baseline:true,at:time()};continue;}
+	let source_key=sim+':'+revision, first=state.source!=source_key;
+	let initialized=first?{}:(state.mailboxes??{}), baseline_changed=false;
+	let present={}, messages={};
+	let device=trim(readfile('/proc/sys/kernel/hostname')||'OpenWrt');
+	for(let name,rows in mailboxes) {
+		let baseline=!test&&!initialized[name];
+		for(let message in rows) {
+			let key=hash(sprintf('%J',[sim,message.from,message.time,message.text,message.test||'']),dir);
+			present[key]=true;
+			if(baseline) {
+				if(first || !state.jobs[key])state.jobs[key]={baseline:true,at:time()};
+			}
+			else messages[key]={...message,device};
+		}
+		if(baseline){initialized[name]=true;baseline_changed=true;}
+	}
+	if(baseline_changed) {
+		state.source=source_key;state.mailboxes=initialized;
+		atomic(LEDGER,state);
+		status({state:'ready',message:'已有短信已建立基线，等待新增短信',incomplete});
+	}
+	for(let key,message in messages) {
 		if(state.jobs[key]?.baseline || (!test&&!forward.eligible(config,message)))continue;
 		let job=state.jobs[key] ||= {at:time()};
 		for(let channel in ['webhook','smtp','sms']) {
@@ -149,9 +174,10 @@ function cycle(config,dir) {
 			}
 		}
 	}
-	if(!test&&first){state.source=source_key;atomic(LEDGER,state);status({state:'ready',message:'已有短信已建立基线，等待新增短信',incomplete});}
-	else if(!length(messages))status({state:'ready',message:'等待新增短信',incomplete});
-	else if(!test){let previous=load_json(STATUS)||{};status({source_checked_at:time(),incomplete,state:index(['sent','retry','failed','uncertain','blocked'],previous.state)>=0?previous.state:'ready'});}
+	if(!test){
+		let previous=load_json(STATUS)||{};
+		status({source_checked_at:time(),incomplete,state:index(['sent','retry','failed','uncertain','blocked'],previous.state)>=0?previous.state:'ready'});
+	}
 	// Keep a bounded rolling ledger. Entries still present in the inbox survive.
 	let ids=keys(state.jobs);
 	if(!test&&length(ids)>2048) {
@@ -210,7 +236,7 @@ for(;;) {
 	let failed=false;
 	try { cycle(value,dir); }
 	catch(e) { failed=true;try {status({state:'storage_failed',message:'转发状态保存失败，已停止投递'});} catch(status_error) {} }
-	for(let name in ['hash','hash.out','list','payload','curl.conf','response','http'])unlink(dir+'/'+name);
+	for(let name in ['hash','hash.out','payload','curl.conf','response','http'])unlink(dir+'/'+name);
 	rmdir(dir);
 	if(failed)exit(5);
 	sleep(value.interval*1000);

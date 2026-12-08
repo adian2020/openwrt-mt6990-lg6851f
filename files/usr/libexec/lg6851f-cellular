@@ -2,6 +2,16 @@
 // SPDX-License-Identifier: GPL-2.0-only
 'use strict';
 import * as E from '../share/ucode/lg6851f/cellular-engine.uc';
+import { readfile } from 'fs';
 
 if (ARGV[0] == 'sms-job')
     E.job_run(ARGV[1]);
+else if (ARGV[0] == 'sms-inbox') {
+    let board = trim(readfile('/tmp/sysinfo/board_name') ?? '');
+    if (index(['fiberhome,lg6851f', 'fiberhome_lg6851f'], board) < 0)
+        exit(95);
+    for (;;) {
+        E.sms_auto_sync();
+        sleep(30000);
+    }
+}

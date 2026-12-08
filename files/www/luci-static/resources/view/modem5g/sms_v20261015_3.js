@@ -30,7 +30,7 @@ return view.extend({
  },
  async sync(storage,force){
   if(this.syncing||this.sending){if(force)this.note('已有短信任务正在处理，请稍后再同步。');return;}
-  this.syncing=true;this.lastSync=Date.now();
+  this.syncing=true;
   if(force)this.note('正在提交 SIM 同步任务…');
   try{const r=await syncPool(storage,force);if(!r.ok)throw Error(r.error||'同步失败');
    if(!r.cached){this.pendingSync=r.id;this.note('正在后台同步短信…');await this.reload();}
@@ -80,7 +80,7 @@ return view.extend({
   }catch(e){if(!this.stopped)this.note(e.message,true);}finally{this.sending=false;if(!this.stopped)this.sendButton.disabled=false;}
  },
  render(){
-  this.stopped=false;this.messages=[];this.revision='';this.pendingSync=null;this.lastSync=0;
+  this.stopped=false;this.messages=[];this.revision='';this.pendingSync=null;
   this.number=E('input',{type:'tel','class':'sms-number',placeholder:'收件人：号码，如 10086 或 +86…',autocomplete:'off'});
   this.count=E('span',{});this.notice=E('div',{'class':'cell-inline-notice',role:'status','aria-live':'polite'});
   this.conversations=E('div',{'class':'sms-convs'},E('p',{'class':'cell-note'},['正在读取本地短信…']));this.thread=E('div',{'class':'sms-messages'});
@@ -96,7 +96,7 @@ return view.extend({
    E('div',{'class':'sms-chat'},[this.conversations,E('div',{'class':'sms-thread'},[this.thread,E('div',{'class':'sms-compose'},[this.text,this.sendButton])])]),
    this.notice,E('p',{'class':'cell-note'},['短信保存在设备本地，重启和保留配置升级后仍可查看。发送沿用原厂 libqlril 接口；气泡右上角可删除本地单条。'])
   ]);
-  const refresh=async()=>{if(this.stopped||!document.documentElement.contains(this.root))return;if(!document.hidden){await this.reload();if(Date.now()-this.lastSync>=30000)await this.sync('AUTO',false);}if(!this.stopped)this.timer=setTimeout(refresh,5000);};
+  const refresh=async()=>{if(this.stopped||!document.documentElement.contains(this.root))return;if(!document.hidden)await this.reload();if(!this.stopped)this.timer=setTimeout(refresh,5000);};
   this.timer=setTimeout(refresh,0);theme.attach(this.root);return this.root;
  },
  unload(){this.stopped=true;clearTimeout(this.timer);clearTimeout(this.jobTimer);if(this.jobResolve)this.jobResolve();},handleSaveApply:null,handleSave:null,handleReset:null

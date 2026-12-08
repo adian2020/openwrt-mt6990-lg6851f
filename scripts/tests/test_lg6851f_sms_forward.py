@@ -6,6 +6,7 @@ import pathlib
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT=pathlib.Path(__file__).resolve().parents[2]
@@ -23,7 +24,7 @@ class ForwardTest(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root=pathlib.Path(self.temp.name)
-        for name in ['tmp/sysinfo','etc/lg6851f-sms-forward','var/lock','bin']:
+        for name in ['tmp/sysinfo','tmp/lg6851fcell-jobs','etc/lg6851f-sms-forward','var/lock','bin']:
             (self.root/name).mkdir(parents=True,exist_ok=True)
         (self.root/'tmp/sysinfo/board_name').write_text('fiberhome,lg6851f\n')
         (self.root/'tmp/lg6851f-modem-status.state').write_text('ICCID=synthetic-sim\n')
@@ -35,15 +36,12 @@ class ForwardTest(unittest.TestCase):
         self.script=self.script.replace("from 'uci'","from 'testuci'")
         for prefix in ['/tmp/','/etc/','/var/lock/']:
             self.script=self.script.replace(prefix,str(self.root/prefix.lstrip('/'))+'/')
-        for binary in ['lg6851f-sms-list','modem5g-sms-send','curl']:
+        for binary in ['modem5g-sms-send','curl']:
             self.script=self.script.replace('/usr/bin/'+binary,str(self.root/'bin'/binary))
         self.script=self.script.replace("system('/bin/sync')","0")
         self.script=self.script.replace('sleep(value.interval*1000);','break;')
         (self.root/'worker.uc').write_text(self.script)
         (self.root/'testuci.uc').write_text('export function cursor(){return {load:function(){return true;},get_all:function(){return TEST_CONFIG;}};}')
-        self.executable('lg6851f-sms-list','''import pathlib,os
-print(pathlib.Path(os.environ['TEST_ROOT'],'list').read_text(),end='')
-''')
         self.executable('modem5g-sms-send','''import json,os,pathlib,sys
 r=pathlib.Path(os.environ['TEST_ROOT'])
 with (r/'deliveries').open('a') as f:f.write(json.dumps({'channel':'sms','args':sys.argv[1:]})+'\\n')
@@ -80,7 +78,12 @@ sys.exit(int(os.environ.get('CURL_RESULT','0')))
         return cmd
 
     def write_list(self,records):
-        (self.root/'list').write_text(records+'\r\nOK\r\n')
+        self.write_snapshot({'SM':records+'\r\nOK\r\n'})
+
+    def write_snapshot(self, mailboxes, sim='synthetic-sim', age=0):
+        (self.root/'tmp/lg6851fcell-jobs/inbox.json').write_text(json.dumps({
+            'sim': sim, 'sampled': int(time.monotonic())-age, 'mailboxes': mailboxes,
+        }))
 
     def cycle(self,**env):
         result=subprocess.run(self.command({'TEST_CONFIG':self.config})+[str(self.root/'worker.uc'),'run'],
@@ -153,10 +156,39 @@ sys.exit(int(os.environ.get('CURL_RESULT','0')))
         self.assertEqual(len(self.deliveries()),1)
 
     def test_failed_source_does_not_create_baseline(self):
-        (self.root/'list').write_text('ERROR\r\n')
+        self.write_snapshot({'SM':'ERROR\r\n'})
         self.cycle()
         self.assertFalse((self.root/'etc/lg6851f-sms-forward/state.json').exists())
         self.assertEqual(self.deliveries(),[])
+
+    def test_both_mailboxes_forward_once_and_late_mailbox_has_own_baseline(self):
+        self.config.update(webhook=False,smtp=False)
+        self.write_list('');self.cycle()
+        new_sim=stored(1,'来自 SIM')
+        old_modem=stored(2,'设备历史短信')
+        self.write_snapshot({'SM':new_sim+'\r\nOK\r\n','ME':old_modem+'\r\nOK\r\n'})
+        self.cycle()
+        self.assertEqual(len(self.deliveries()),1)
+        new_modem=stored(3,'来自设备')
+        self.write_snapshot({'SM':new_sim+new_modem+'\r\nOK\r\n','ME':old_modem+new_modem+'\r\nOK\r\n'})
+        self.cycle();self.cycle()
+        self.assertEqual(len(self.deliveries()),2)
+
+    def test_stale_and_other_sim_samples_do_not_become_baseline(self):
+        for metadata in [{'sim':'another-sim'},{'age':91}]:
+            self.write_snapshot({'SM':stored(1,'历史短信')+'\r\nOK\r\n'},**metadata)
+            self.cycle()
+            self.assertFalse((self.root/'etc/lg6851f-sms-forward/state.json').exists())
+
+    def test_changing_recipient_forwards_only_new_messages(self):
+        self.config.update(webhook=False,smtp=False)
+        self.cycle()
+        previous=stored(1,'配置变更前的短信')
+        self.write_list(previous);self.cycle(SMS_RESULT='75')
+        self.config.update(phone='10010',revision='two')
+        self.cycle();self.cycle()
+        self.write_list(previous+stored(2,'配置变更后的短信'));self.cycle();self.cycle()
+        self.assertEqual([item['args'][1] for item in self.deliveries()],['+8613800000000','10010'])
 
     def test_interrupted_delivery_is_not_automatically_replayed(self):
         self.config.update(smtp=False,sms=False)
