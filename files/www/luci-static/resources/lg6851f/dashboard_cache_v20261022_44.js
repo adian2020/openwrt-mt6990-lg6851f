@@ -6,10 +6,10 @@
 var KEY='lg6851f.dashboard.display.v1', LIMIT=262144, RADIO_MAX_AGE=45000;
 var groups={
  signal:'rat bars op rsrp metric-chips',
- cell:'cellline radio-metrics lteanchor bw ca qci ambr reg',
+ cell:'cellline radio-metrics lteanchor bw ca qci ambr reg roaming',
  traffic:'dl ul spark-dl spark-ul',
- network:'ip apn sess dns lanip leases wleases carr plmn roaming',
- system:'host uptime dot temps cpu cpu-bar ram ram-bar ram-sub disk disk-bar freqs ppe connections batt batt-l batt-kpi model fwos modem fwmodel fw slot',
+ network:'ip apn sess dns lanip leases wleases carr plmn',
+ system:'host uptime dot temps cpu cpu-bar ram ram-bar ram-sub disk disk-bar freqs ppe connections batt batt-l batt-kpi model fwos modem fwmodel fw slot fan-name',
  wifi:'ssid5 ssid24 chan5 chan24 txpower5 txpower24 wenc whid wcountry wcl clist ssid chan whostapd',
  identity:'imei imsi iccid', power:'plug-power'
 };
@@ -65,13 +65,18 @@ function Cache(root,options){
    ['device','sim','wifiSample','radioEpoch','radioRat'].forEach(function(k){if(typeof scope[k]==='string'||typeof scope[k]==='number')this.scope[k]=scope[k];},this);
    this.scope.temps={};['CPU','蜂窝模组','WIFI温度'].forEach(function(k){var r=scope.temps?.[k];if(r&&Number.isFinite(r.value)&&r.value>=-50&&r.value<=200&&Number.isFinite(r.at)&&r.at>0&&r.at<=Date.now()+60000)this.scope.temps[k]=r;},this);
   }
-  Object.keys(saved.items||{}).forEach(function(id){var r=saved.items[id];if(groupOf[id]&&r&&Number.isFinite(r.at)&&r.at>0&&r.at<=Date.now()+60000&&r.tree&&(!isRadio(id)||(this.scope.radioEpoch&&Date.now()-r.at<=RADIO_MAX_AGE)))this.items[id]=r;},this);
+  Object.keys(saved.items||{}).forEach(function(id){
+   var r=saved.items[id],radioValid=!isRadio(id)||(this.scope.radioEpoch&&
+    (this.options.prefillRadio?.includes(id)||Date.now()-r?.at<=RADIO_MAX_AGE));
+   if(groupOf[id]&&r&&Number.isFinite(r.at)&&r.at>0&&r.at<=Date.now()+60000&&r.tree&&radioValid)this.items[id]=r;
+  },this);
  }
  Object.keys(this.items).forEach(function(id){this.restore(id);this.pending[id]=true;},this);
  // One fallback source per entry: keep the restored hero until a current
  // sample replaces it, rather than stepping through another retained cache.
  this.browserSignal=!!this.items.rsrp&&/-?\d+(?:\.\d+)?/.test(this.node('rsrp')?.textContent||'');
  this.holdSignal=this.browserSignal;
+ this.prefillUntil=this.browserSignal&&this.options.prefillRadio?Date.now()+5000:0;
 }
 Cache.prototype.node=function(id){return this.root.querySelector('#'+(this.options.ids?.[id]||((this.options.prefix||'fhd-')+id)));};
 Cache.prototype.restore=function(id){
@@ -121,7 +126,7 @@ Cache.prototype.forget=function(id){
 };
 Cache.prototype.radioExpired=function(){
  var signal=this.items.rsrp||this.items.rat;
- return !!signal&&Date.now()-signal.at>RADIO_MAX_AGE;
+ return !!signal&&Date.now()>=this.prefillUntil&&Date.now()-signal.at>RADIO_MAX_AGE;
 };
 Cache.prototype.context=function(cell,info){
  var now=Date.now();this.cell=cell||null;this.info=info||null;this.clear={};
@@ -141,7 +146,7 @@ Cache.prototype.context=function(cell,info){
   // Only restored/retained/delayed fallback is labelled, never every RPC.
   this.signalFallback=!confirmed&&!!(cell.display_only||cell.health?.retained||cell.health?.delayed||cell.health?.stale||!cell.health?.signal_valid);
   this.holdSignal=this.browserSignal&&this.signalFallback;
-  if(confirmed||!this.signalFallback)this.browserSignal=false;
+  if(confirmed||!this.signalFallback){this.browserSignal=false;this.prefillUntil=0;}
   var age=cell.health?.age;
   this.stamps.signal=Number.isFinite(age)&&age>=0?now-age*1000:now;
   var slow=Number(cell.metadata_ts||cell.ts),server=Number(info?.ts);
@@ -185,11 +190,11 @@ Cache.prototype.destroy=function(){this.dead=true;clearTimeout(this.ageTimer);cl
 
 // A cold browser must obtain the device display frame before rendering an
 // empty dashboard. Inspect storage only; no RPC, DOM or persistence here.
-function hasStoredDisplay(options){
+function hasStoredDisplay(options,requiredId){
  try{
   var saved=readSaved(options||{});if(!saved)return false;
-  return Object.keys(saved.items||{}).some(function(id){
-   var r=saved.items[id];return !!(groupOf[id]&&r&&Number.isFinite(r.at)&&r.at>0&&r.at<=Date.now()+60000&&r.tree&&tags.test(r.tree.n||'')&&Array.isArray(r.tree.c)&&r.tree.c.length);
+  return (requiredId?[requiredId]:Object.keys(saved.items||{})).some(function(id){
+   var r=saved.items?.[id];return !!(groupOf[id]&&r&&(!isRadio(id)||saved.scope?.radioEpoch)&&Number.isFinite(r.at)&&r.at>0&&r.at<=Date.now()+60000&&r.tree&&tags.test(r.tree.n||'')&&Array.isArray(r.tree.c)&&r.tree.c.length);
   });
  }catch(e){return false;}
 }

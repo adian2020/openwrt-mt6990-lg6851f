@@ -329,8 +329,10 @@ jobs:
                       www/luci-static/resources/view/modem5g/sms_v20261015_3.js; do
             unsquashfs -cat "$rootfs" "$path" | cmp - "files/$path"
           done
-          unsquashfs -cat "$rootfs" usr/libexec/lg6851f-sms-forward.uc |
-            cmp - package/vendor/luci-app-5gmodem/root/usr/libexec/lg6851f-sms-forward.uc
+          for path in usr/libexec/lg6851f-sms-forward.uc usr/libexec/lg6851f-radio-collect.uc usr/bin/lg6851f-radio-collect; do
+            unsquashfs -cat "$rootfs" "$path" | cmp - "package/vendor/luci-app-5gmodem/root/$path"
+          done
+          test -x "${roots[0]}/usr/bin/lg6851f-radio-collect"
           for path in etc/config/lg6851f_wps_shortcuts etc/init.d/lg6851f-wps-shortcuts \
                       etc/hotplug.d/button/90-lg6851f-wps-shortcuts etc/rc.wps/00-lg6851f-shortcuts \
                       usr/libexec/lg6851f-wps-shortcuts.uc usr/libexec/lg6851f-wps-action.uc \

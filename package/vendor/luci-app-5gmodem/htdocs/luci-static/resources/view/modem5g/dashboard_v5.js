@@ -14,6 +14,7 @@
 // 布局取自 MU300（MIT），数据与控制只接 MT6990 既有接口。
 const displayOptions={
  key:'lg6851f.dashboard.mud.display.v1',prefix:'mud-',preserveClass:true,
+ prefillRadio:'rat bars op rsrp metric-chips cellline radio-metrics'.split(' '),
  ids:{freqs:'mud-cpu-freq'},
  legacy:'rat bars op rsrp metric-chips cellline radio-metrics lteanchor bw qci ambr reg ip apn sess dns lanip leases wleases carr plmn host uptime temps cpu cpu-bar ram ram-bar ram-sub disk disk-bar model fwos modem fwmodel fw wenc whid wcountry wcl clist imei imsi iccid'.split(' '),
  missing:(id,value)=>/^(?:未获取|未取得状态|正在注册|正在更新|正在读取无线客户端…|小区数据更新中)(?: \/ 未获取)?$/.test(value)
@@ -42,7 +43,7 @@ const bandLabel=row=>(row.rat==='nr'?'NR n':'LTE B')+(row.band??'--');
 const action=rpc.declare({object:'luci.modem5g',method:'dashboard_action',params:['operation'],nobatch:true,expect:{'':{}}});
 return view.extend({
  async load(){
-  if(displayStore.hasStoredDisplay(displayOptions))return {};
+  if(displayStore.hasStoredDisplay(displayOptions,'rsrp'))return {};
   return {stock:await bootstrap().catch(()=>null)};
  },
 
@@ -62,6 +63,7 @@ return view.extend({
 .mud-dashboard-fan .mud-fan-label span{white-space:nowrap}
 .mud-dashboard-fan .mud-fan-visual{width:112px;background:transparent}
 .mud-dashboard-fan .mud-fan-visual .lgfan{--lgfan-base:var(--brand-subtle,var(--surface,var(--background,#fff)))}
+.mud-dashboard-fan .mud-r[hidden]{display:none}
 @media(max-width:600px){
  .mud-dashboard-fan .mud-hero{grid-template-columns:minmax(0,1fr) 112px;grid-template-areas:'info fan' 'signal signal';gap:12px;padding:16px}
  .mud-dashboard-fan .mud-hero-meta{padding-right:0}
@@ -118,7 +120,7 @@ return view.extend({
       <div class="mud-rows">
         <div class="mud-r"><span class="mud-k">IPv4 / IPv6</span><span class="mud-v" id="mud-ip">--</span></div>
         <div class="mud-r"><span class="mud-k">APN</span><span class="mud-v" id="mud-apn">--</span></div>
-        <div class="mud-r"><span class="mud-k">数据漫游</span><span class="mud-v" id="mud-roaming">--</span></div>
+        <div class="mud-r"><span class="mud-k">数据漫游</span><span class="mud-v" id="mud-roaming" title="当前蜂窝数据注册状态">--</span></div>
         <div class="mud-r"><span class="mud-k">会话时长</span><span class="mud-v" id="mud-sess">--</span></div>
         <div class="mud-r"><span class="mud-k">注册状态</span><span class="mud-v" id="mud-reg">--</span></div>
         <div class="mud-r"><span class="mud-k">DNS</span><span class="mud-v" id="mud-dns">--</span></div>
@@ -129,9 +131,9 @@ return view.extend({
       <div class="mud-rows" id="mud-radio-metrics">
         <div class="mud-r"><span class="mud-k">调制方式 下/上</span><span class="mud-v">-- / --</span></div>
         <div class="mud-r"><span class="mud-k">MCS 下/上</span><span class="mud-v">-- / --</span></div>
-        <div class="mud-r"><span class="mud-k">BLER 下/上</span><span class="mud-v">-- / --</span></div>
       </div>
       <div class="mud-rows">
+        <div class="mud-r" id="mud-bler-row" hidden><span class="mud-k">NR BLER 下/上</span><span class="mud-v" id="mud-bler" title="模组报告的BLER原始值">-- / --</span></div>
         <div class="mud-r"><span class="mud-k">频宽</span><span class="mud-v" id="mud-bw">--</span></div>
         <div class="mud-r"><span class="mud-k">QCI</span><span class="mud-v" id="mud-qci">--</span></div>
         <div class="mud-r"><span class="mud-k">AMBR 下/上</span><span class="mud-v" id="mud-ambr">--</span></div>
@@ -219,29 +221,36 @@ return view.extend({
   this.cellTable=this.root.querySelector('#fhd-neigh');
   this.detachThemes=[...this.root.querySelectorAll('.fhd-dashboard')].map(node=>stockTheme.attach(node));
   this.root.querySelector('.mud-hero-meta').append(E('span',{'class':'mud-chip',title:'单 SIM，使用 modem5g 数据接口'},'当前 SIM'));
-  this.fanVisual=F.create();this.q('fan-visual').append(this.fanVisual);this.paintFan(fan);
+  this.fanVisual=F.create();this.q('fan-visual').append(this.fanVisual);
   this.display=displayStore.create(this.root,displayOptions);this.display.start();
+  if(fan?.available)this.paintFan(fan);
   this.unsubscribeWireless=sharedWireless.subscribe(frame=>this.paintClients(frame));
   if(stock?.status)this.paintSnapshot(stock);
   else {this.paint(data);this.paintClients(sharedWireless.cached());}
   this.wire();this.paintTraffic();
   this.refreshTask=()=>this.refresh();this.sampleTask=()=>this.sample();this.fanTask=()=>this.refreshFan();this.trafficTask=()=>this.refreshTraffic();
   this.onPageHide=()=>this.display?.flush();window.addEventListener('pagehide',this.onPageHide);
+  this.onVisibility=()=>{
+   if(document.hidden)this.display.flush();
+   else {this.sample();this.refresh(true);this.refreshFan();}
+  };
+  document.addEventListener('visibilitychange',this.onVisibility);
   this.startTimer=setTimeout(()=>{
    if(this.disposed)return;
    if(!this.stock)this.sample();
    this.refresh();this.refreshFan();this.refreshTraffic();
    poll.add(this.sampleTask,2);poll.add(this.refreshTask,2);poll.add(this.fanTask,2);poll.add(this.trafficTask,5);
-  },this.stock?0:1000);
+  },0);
   return this.root;
  },
  unload(){
   this.disposed=true;clearTimeout(this.startTimer);
   this.unsubscribeWireless?.();this.detachThemes?.forEach(detach=>detach());
   this.display?.destroy();window.removeEventListener('pagehide',this.onPageHide);
+  document.removeEventListener('visibilitychange',this.onVisibility);
   poll.remove(this.refreshTask);poll.remove(this.sampleTask);poll.remove(this.fanTask);poll.remove(this.trafficTask);
  },
- paintFan(data){this.set('fan-name',F.update(this.fanVisual,data).name);},
+ paintFan(data){if(data?.available)this.set('fan-name',F.update(this.fanVisual,data).name);},
  async refreshFan(){
   if(this.fanBusy||this.disposed||document.hidden)return;this.fanBusy=true;
   try{const data=await F.read();if(!this.disposed)this.paintFan(data);}
@@ -410,12 +419,19 @@ return view.extend({
    return [['调制方式 下/上',modulation],['MCS 下/上',this.pair(metric?.dl_mcs,metric?.ul_mcs)]].map(([key,val])=>
     E('div',{'class':'mud-r'},[E('span',{'class':'mud-k'},(r.type?r.type+' ':'')+key),E('span',{'class':'mud-v'},val)]));
    }));
-   if(hasNR)this.q('radio-metrics').appendChild(E('div',{'class':'mud-r'},[E('span',{'class':'mud-k'},'NR BLER 下/上'),E('span',{'class':'mud-v',title:'模组报告的BLER原始值'},this.pair(radio?.bler?.nr?.dl_raw,radio?.bler?.nr?.ul_raw))]));
   });
+  const nrRegistered=cell?.health?.registered&&(hasNR||[11,13,18,19].includes(act));
+  const report=data.radio_details;
+  const bler=nrRegistered&&cell?.radio_epoch&&report?.radio_epoch===cell.radio_epoch&&!report.stale
+   ?radio?.bler?.nr:null;
+  this.q('bler-row').hidden=!nrRegistered;
+  this.set('bler',this.pair(bler?.dl_raw,bler?.ul_raw));
   const qos=cell?.qos;
   this.set('qci',qos?.qci??'--');
   this.q('qci').title=qos?.cid!=null?'CID '+qos.cid+' · '+(qos.apn||''):'当前数据承载没有返回可确认的 QoS 等级';
   this.set('reg',cell?.health?.registered?'已注册':cell?.health?.alive?'未注册':'--');
+  const registration=cell?.health?.registered?cell.reg?.stat:null;
+  this.set('roaming',registration===1?'否':[5,10].includes(registration)?'是':null);
   this.paintField('neigh',current.length||(Array.isArray(cell?.current_cells)&&!cell.display_only?'cells':null),()=>this.setMarkup(this.cellTable,stockDashboard.currentCellRows(current)));
  },
  paint(data){
@@ -444,7 +460,6 @@ return view.extend({
   this.set('ip',(wan?[wan.ip4,wan.ip6]:[address(n['ipv4-address']),data.ipv6_global?.join(' · ')]).filter(Boolean).join(' / ')||null);
   this.set('apn',wan?.apn??data.apn?.apn);this.set('dns',wan?wan.dns:n['dns-server']?.join(' · '));
   this.set('sess',C.elapsed(wan?wan.uptime:n.uptime));
-  this.set('roaming',m.roaming);
   const qos=cell?.qos,ambr=radio?.ambr?.network;
   const dl=qos?.dl??(ambr?.dl?.bps==null?null:ambr.dl.bps/1e6);
   const ul=qos?.ul??(ambr?.ul?.bps==null?null:ambr.ul.bps/1e6);

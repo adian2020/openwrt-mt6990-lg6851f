@@ -33,6 +33,7 @@ function atrun(cmd) {
             fixture.write_text(f"import {{parse_ca, ca_view, ca_refresh_due, nr_arfcn_mhz, ca_primary_bandwidth}} from {json.dumps(str(CA))};\n" + '''
 let files = { '/proc/sys/kernel/random/boot_id': 'test-boot' }, mtimes = {}, commands = [], jobs = [];
 function system(cmd) { push(jobs, cmd); return 0; }
+function popen(cmd) { push(jobs, cmd); return {close:() => 0}; }
 function readfile(path) { return files[path] ?? null; }
 function glob(path) { return []; }
 function wireless_peek() { return {source:'wireless-management',wifi:{boot_id:'test-boot',clients_n:0,clients:[]}}; }
@@ -91,6 +92,27 @@ printf('%J', {commands,sample});
         self.assertEqual(result["sample"]["family"], "nr")
         self.assertEqual(result["sample"]["reg"], 5)
         self.assertEqual(result["sample"]["sig"]["rsrp"], -96)
+
+    def test_dashboard_bler_schedules_only_stable_registered_nr(self):
+        result = self.run_radio(r'''
+let nr={health:{registered:1},radio_epoch:'test-boot::0',cfun:1,reg:{act:11},nr:{band:78}};
+kick_radio_details(nr,89);
+kick_radio_details({...nr,reg:{act:7}},120);
+kick_radio_details({...nr,health:{registered:0}},120);
+files[CONTROL_ACTIVE]='active';
+kick_radio_details(nr,120);
+delete files[CONTROL_ACTIVE];
+let file='/tmp/lg6851f-radio-request.json';
+files[file]=sprintf('%J',{status:'complete',updated:time()-119});
+kick_radio_details(nr,120);
+files[file]=sprintf('%J',{status:'error',updated:time()-121});
+kick_radio_details(nr,120);
+printf('%J',{jobs,commands});
+''')
+        self.assertEqual(result["commands"], [])
+        self.assertEqual(result["jobs"], [
+            "/usr/bin/lg6851f-radio-collect --auto 'test-boot::0' >/dev/null 2>&1 </dev/null &"
+        ])
 
     def test_network_change_invalidates_vendor_and_dashboard_signal(self):
         result = self.run_radio(r'''

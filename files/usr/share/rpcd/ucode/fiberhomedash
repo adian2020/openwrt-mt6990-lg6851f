@@ -1635,15 +1635,17 @@ function sampler_tick(cfg,defer_slow) {
  cfg=cfg??config();
  let now=monotonic(),watch=num(readstr(WATCH))??0,radio_watch=num(readstr(RADIO_WATCH))??0;
  let active=now>=watch&&now-watch<=15,radio_active=now>=radio_watch&&now-radio_watch<=15;
- let live=load_live();
+ let live=load_live(),frame;
  if(active&&(!live||now-(live.sample_mono??0)>=cfg.traffic_interval)){
   live=live_once(live,cfg,defer_slow);
-  storejson(PANEL,PANEL+'.new',dashboard_frame(live,cfg));
+  frame=dashboard_frame(live,cfg);
+  storejson(PANEL,PANEL+'.new',frame);
  }
  // All automatic AT scheduling belongs to this lane. Cache TTLs enforce 25s/60s cadence.
  if(!defer_slow && (active||radio_active)){
   kick_ca();kick_radio(cfg,radio_active);
   if(access(CA_PENDING)&&ca_ready()&&!collect_running(LOCK)&&!collect_running(LOCK_FAST))kick_collect(true,'fast',cfg);
+  if(frame?.status?.info?.wan?.up)kick_radio_details(frame.cell,now);
  }
  guard.lock('u');guard.close();
 }
@@ -1680,6 +1682,16 @@ function sampler_loop() {
  }
  // Let CGI/static modules finish before starting the first background tick.
  timer=loop_timer(1000,step);loop_run();loop_done();
+}
+
+function kick_radio_details(cell, uptime) {
+ if(!cell?.health?.registered||cell.cfun===0||cell.reg?.act==7||!cell.nr?.band||
+    !cell.radio_epoch||uptime<90||access(CONTROL_ACTIVE))return;
+ let request=loadjson('/tmp/lg6851f-radio-request.json');
+ let age=time()-(request?.updated??0);
+ if(age>=0&&age<120)return;
+ let child=popen('/usr/bin/lg6851f-radio-collect --auto '+shellquote(cell.radio_epoch)+' >/dev/null 2>&1 </dev/null &','r');
+ child?.close?.();
 }
 
 const methods = {
