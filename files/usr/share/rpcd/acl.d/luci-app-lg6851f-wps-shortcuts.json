@@ -1,0 +1,7 @@
+{
+	"luci-app-lg6851f-wps-shortcuts": {
+		"description": "配置 WPS 实体键的快捷动作",
+		"read": { "uci": ["lg6851f_wps_shortcuts"] },
+		"write": { "uci": ["lg6851f_wps_shortcuts"] }
+	}
+}

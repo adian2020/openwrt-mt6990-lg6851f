@@ -1,0 +1,4 @@
+#!/bin/sh
+# Returning success prevents the normal WPS scripts from also handling a shortcut.
+[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = 'fiberhome,lg6851f' ] &&
+	[ "$(uci -q get lg6851f_wps_shortcuts.main.enabled)" = 1 ]

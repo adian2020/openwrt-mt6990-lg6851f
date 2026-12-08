@@ -1,0 +1,8 @@
+config shortcuts 'main'
+	option enabled '0'
+	option press1 'wps'
+	option press2 'none'
+	option press3 'none'
+	option press4 'none'
+	option press5 'none'
+	option hold 'none'

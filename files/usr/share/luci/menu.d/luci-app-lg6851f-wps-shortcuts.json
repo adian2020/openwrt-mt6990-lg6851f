@@ -1,0 +1,8 @@
+{
+	"admin/system/lg6851f-wps-shortcuts": {
+		"title": "WPS快捷键",
+		"order": 66,
+		"action": { "type": "view", "path": "system/lg6851f-wps-shortcuts" },
+		"depends": { "acl": ["luci-app-lg6851f-wps-shortcuts"] }
+	}
+}

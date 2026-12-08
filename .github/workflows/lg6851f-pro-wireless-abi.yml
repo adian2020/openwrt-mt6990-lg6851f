@@ -325,6 +325,17 @@ jobs:
                       usr/share/rpcd/acl.d/luci-app-5gmodem.json usr/share/rpcd/ucode/luci.modem5g; do
             unsquashfs -cat "$rootfs" "$path" | cmp - "files/$path"
           done
+          for path in etc/config/lg6851f_wps_shortcuts etc/init.d/lg6851f-wps-shortcuts \
+                      etc/hotplug.d/button/90-lg6851f-wps-shortcuts etc/rc.wps/00-lg6851f-shortcuts \
+                      usr/libexec/lg6851f-wps-shortcuts.uc usr/libexec/lg6851f-wps-action.uc \
+                      usr/share/ucode/lg6851f/wps-gesture.uc \
+                      usr/share/luci/menu.d/luci-app-lg6851f-wps-shortcuts.json \
+                      usr/share/rpcd/acl.d/luci-app-lg6851f-wps-shortcuts.json \
+                      www/luci-static/resources/view/system/lg6851f-wps-shortcuts.js; do
+            unsquashfs -cat "$rootfs" "$path" | cmp - "files/$path"
+          done
+          test -x "${roots[0]}/etc/rc.button/wps"
+          test -x "${roots[0]}/etc/rc.wps/00-lg6851f-shortcuts"
           for view in dashboard_v5 traffic_v2 forward_v2; do
             path="www/luci-static/resources/view/modem5g/$view.js"
             unsquashfs -cat "$rootfs" "$path" |
@@ -394,7 +405,8 @@ jobs:
           unsquashfs -cat "$rootfs" lib/modules/6.18.44/sch_cake.ko > "$RUNNER_TEMP/pro-cake.ko"
           readelf -p .modinfo "$RUNNER_TEMP/pro-cake.ko" | grep -F 'vermagic=6.18.44 '
           for link in S18lg6851f_vendor_mlo_migrate S18lg6851f_power_tiers S19lg6851f-sta-uplink \
-                      S20lg6851f-cpufreq S96lg6851f-fan-control S96lg6851f-power S99lg6851f-wireless-warm; do
+                      S20lg6851f-cpufreq S96lg6851f-fan-control S96lg6851f-power \
+                      S97lg6851f-wps-shortcuts S99lg6851f-wireless-warm; do
             unsquashfs -ll "$rootfs" "etc/rc.d/$link" | grep -F "/etc/rc.d/$link -> ../init.d/${link:3}"
           done
           for path in usr/bin/htop usr/bin/iperf3 usr/lib/uhttpd_ucode.so \

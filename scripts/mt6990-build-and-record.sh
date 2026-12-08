@@ -64,6 +64,7 @@ if grep -qx 'CONFIG_TARGET_mediatek_mt6990_DEVICE_fiberhome_lg6851f=y' "$repo_di
 		exit 1
 	}
 	export UCODE UCODE_LIBRARY
+	"$UCODE" -L "$repo_dir/files/usr/share/ucode" "$repo_dir/scripts/tests/test_lg6851f_wps_gesture.uc"
 	python3 "$repo_dir/scripts/tests/test_lg6851f_host_digest.py"
 	"$repo_dir/scripts/lg6851f-build-host-digest.sh"
 	python3 "$repo_dir/scripts/tests/test_lg6851f_qos_probe.py"
