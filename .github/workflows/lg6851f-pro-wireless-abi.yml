@@ -316,6 +316,7 @@ jobs:
                          usr/share/ucode/lg6851f/cellular-engine.uc \
                          usr/bin/lg6851f-modem-lock usr/bin/lg6851f-modem-status \
                          usr/share/rpcd/ucode/fiberhomedash usr/sbin/lg6851f-dashboard-sampler \
+                         www/luci-static/resources/fiberhome/common_v20261016_3.js \
                          www/luci-static/resources/view/modem5g/status_cells_ca_v20261021_27.js \
                          www/luci-static/resources/lg6851f/dashboard_cache_v20261022_44.js \
                          www/luci-static/resources/lg6851f/cells_v20261021_27.js \
@@ -368,8 +369,12 @@ jobs:
             cmp - package/lg6851f/pro-material/flow-offload-defaults.sh
           unsquashfs -cat "$rootfs" etc/uci-defaults/90-lg6851f-network |
             cmp - files/etc/uci-defaults/90-lg6851f-network
+          unsquashfs -cat "$rootfs" etc/uci-defaults/99-lg6851f-remove-swap |
+            cmp - target/linux/mediatek/mt6990/base-files/etc/uci-defaults/99-lg6851f-remove-swap
           for excluded in www/luci-static/resources/view/network/{wireless,interfaces}.js \
                           usr/bin/ql_speed_monitor_mgr usr/lib/libql_speed_monitor.so \
+                          etc/init.d/lg6851f-swap usr/sbin/lg6851f-swap etc/uci-defaults/99-lg6851f-swap \
+                          etc/rc.d/{S96,K05}lg6851f-swap \
                           usr/bin/{docker,dockerd,containerd} usr/sbin/runc \
                           usr/lib/docker/cli-plugins/docker-compose etc/init.d/dockerd \
                           usr/share/luci/menu.d/luci-app-dockerman.json; do

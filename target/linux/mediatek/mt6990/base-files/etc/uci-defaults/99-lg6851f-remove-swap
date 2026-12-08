@@ -1,0 +1,36 @@
+#!/bin/sh
+set -eu
+
+case "$(cat /tmp/sysinfo/board_name 2>/dev/null || :)" in
+	fiberhome,lg6851f|fiberhome_lg6851f) ;;
+	*) exit 0 ;;
+esac
+
+for link in /etc/rc.d/S96lg6851f-swap /etc/rc.d/K05lg6851f-swap; do
+	if [ "$(readlink "$link" 2>/dev/null || :)" = ../init.d/lg6851f-swap ]; then
+		rm -f "$link"
+	fi
+done
+
+directory=/overlay/swap
+file="$directory/swapfile"
+[ ! -L "$directory" ] && [ ! -L "$file" ] && [ -f "$file" ] || exit 0
+[ "$(LC_ALL=C ls -ln "$file" | awk 'NR==1 {print $2, $3, $5}')" = '1 0 536870912' ] || exit 0
+
+# Only reclaim the file provisioned on the LG6851F P46 overlay.
+dev=/sys/class/block/mmcblk0p46
+[ "$(cat "$dev/partition" 2>/dev/null)" = 46 ] &&
+	[ "$(cat "$dev/size" 2>/dev/null)" = 5187456 ] &&
+	grep -qx 'PARTNAME=user_data' "$dev/uevent" || exit 1
+awk -v dev="$(cat "$dev/dev")" '
+	$3 == dev && $4 == "/" && $5 == "/overlay" && $6 ~ /(^|,)rw(,|$)/ {
+		for (i=7; i<=NF; i++) if ($i=="-" && $(i+1)=="ext4") mounted=1
+	}
+	END { exit !mounted }' /proc/self/mountinfo || exit 1
+[ "$(dd if="$file" bs=1 skip=4086 count=10 2>/dev/null)" = SWAPSPACE2 ] || exit 0
+
+if awk -v path="$file" '$1 == path { found=1 } END { exit !found }' /proc/swaps; then
+	/sbin/swapoff "$file" || exit 1
+fi
+rm -f "$file"
+rmdir "$directory" 2>/dev/null || :

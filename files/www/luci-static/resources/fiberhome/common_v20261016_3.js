@@ -452,9 +452,24 @@ function currentCellRows(rows) {
 	}).join('');
 }
 
+function deviceOrder(rows) {
+	function ipv4(ip) {
+		var parts = String(ip || '').split('.');
+		if (parts.length !== 4 || parts.some(part => !/^\d{1,3}$/.test(part) || +part > 255))
+			return Infinity;
+		return parts.reduce((address, part) => address * 256 + +part, 0);
+	}
+	return rows.slice().sort(function(a, b) {
+		var left = ipv4(a.ip), right = ipv4(b.ip);
+		if (left !== right) return left < right ? -1 : 1;
+		return String(a.mac || a.host || a.ip || '').toLowerCase()
+			.localeCompare(String(b.mac || b.host || b.ip || '').toLowerCase());
+	});
+}
+
 function wifiClientRows(wf) {
 	wf = wf || {};
-	return (wf.clients || []).map(function(cl) {
+	return deviceOrder(wf.clients || []).map(function(cl) {
 		var level = cl.signal != null ? (cl.signal >= -55 ? 'excellent' : cl.signal >= -67 ? 'good' : cl.signal >= -80 ? 'fair' : 'poor') : 'unknown';
 		var name = esc(cl.host || cl.ip || cl.mac || '未知设备');
 		var band = cl.band ? esc(cl.band.replace(' GHz', 'G')) : '';
@@ -465,7 +480,7 @@ function wifiClientRows(wf) {
 }
 
 function dhcpLeaseRows(lan) {
-	var rows = (lan && lan.list) || [];
+	var rows = deviceOrder((lan && lan.list) || []);
 	return rows.length ? rows.slice(0, 8).map(function(l) {
 		var name = esc(l.host || l.ip || '未知设备');
 		var left = l.left >= 3600 ? Math.round(l.left / 3600) + ' 小时' : Math.max(0, Math.round(l.left / 60)) + ' 分钟';
