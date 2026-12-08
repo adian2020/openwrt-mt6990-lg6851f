@@ -1,0 +1,87 @@
+[
+  {
+    "package": "luci-app-uugamebooster",
+    "repo": "xiaodoudou/luci-app-uugamebooster",
+    "upstream_base": "3e508b3ddb6a9e5a320d092463b72f5d58359228",
+    "source_sha": "998dc5d86810a3db0c4505774529fa9332726364"
+  },
+  {
+    "package": "luci-theme-aurora",
+    "repo": "eamonxg/luci-theme-aurora",
+    "upstream_base": "84c27b66952e6fc4be60128067a6b88bfd34afb5",
+    "source_sha": "998dc5d86810a3db0c4505774529fa9332726364"
+  },
+  {
+    "package": "luci-app-aurora-config",
+    "repo": "eamonxg/luci-app-aurora-config",
+    "upstream_base": "a5299ce0144859f47683ec3bc40805bf616f534f",
+    "source_sha": "998dc5d86810a3db0c4505774529fa9332726364"
+  },
+  {
+    "package": "luci-app-autoreboot",
+    "repo": "immortalwrt/luci",
+    "upstream_base": "ad75cde88e694b511100576bfbe0a280e5efe6ef",
+    "source_sha": "998dc5d86810a3db0c4505774529fa9332726364"
+  },
+  {
+    "package": "luci-app-openclash",
+    "repo": "vernesong/OpenClash",
+    "version": "0.48.002",
+    "commit": "e553e82e01c697aefbe1555261a503f425e00ccd"
+  },
+  {
+    "package": "mihomo-openclash-core",
+    "repo": "vernesong/mihomo",
+    "version": "20261122.173544_alpha0",
+    "commit": "1348c4d2dee81f6941443b3d8b8a78a602b3d89c",
+    "upstream_version": "alpha-smart-1348c4d"
+  },
+  {
+    "package": "nikki",
+    "repo": "adian2020/LG6851F-Pro",
+    "version": "2026.04.08",
+    "commit": "0e1518ed632388e814032e0831560d22d9488981"
+  },
+  {
+    "package": "luci-app-nikki",
+    "repo": "adian2020/LG6851F-Pro",
+    "version": "1.26.1",
+    "commit": "0e1518ed632388e814032e0831560d22d9488981"
+  },
+  {
+    "package": "luci-i18n-nikki-zh-cn",
+    "repo": "adian2020/LG6851F-Pro",
+    "version": "26.161.56550~95d41dd",
+    "commit": "0e1518ed632388e814032e0831560d22d9488981"
+  },
+  {
+    "package": "mihomo-meta",
+    "repo": "adian2020/LG6851F-Pro",
+    "version": "1.19.27",
+    "commit": "0e1518ed632388e814032e0831560d22d9488981"
+  },
+  {
+    "feed": "luci",
+    "commit": "20ec61d6bb3d980e03b498a9546a682ee8e8e280"
+  },
+  {
+    "feed": "nikki",
+    "commit": "aaf46bf02a9ab2b5a8ab3fcaa5f84c99e56585bf"
+  },
+  {
+    "feed": "packages",
+    "commit": "f291e513814c4fa7109b222a432a815aaed6d886"
+  },
+  {
+    "feed": "routing",
+    "commit": "ea8633da9c461a9bdc62a0323439d31180762e03"
+  },
+  {
+    "feed": "telephony",
+    "commit": "06feffc2c154993f555b43756ef7db6dd7e58225"
+  },
+  {
+    "feed": "video",
+    "commit": "4616bdc1e5f811e98240ccae387970dcd1f39f8e"
+  }
+]
