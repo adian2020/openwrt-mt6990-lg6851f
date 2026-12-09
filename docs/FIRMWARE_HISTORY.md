@@ -4,6 +4,16 @@
 
 <!-- firmware-history -->
 
+<!-- release:stock-accel-port-v2.3.4 -->
+## v2.3.4 · cloud-build-stock-accel-port 正式版（构建 48234402932）
+
+发布时间 2026-12-09 06:47:25 UTC · [Release](https://github.com/adian2020/openwrt-mt6990-lg6851f/releases/tag/stock-accel-port-v2.3.4) · [源码 44bf57e](https://github.com/adian2020/openwrt-mt6990-lg6851f/commit/44bf57e725ba97d3185224966ad9e6e0e0bf15af)
+
+- 系统新增 WPS 快捷键，可配置单按、连按和长按，支持 OpenClash、节点切换、风扇档位及重启。
+- 短信收发、自动同步和转发恢复 cloud-build 实现，升级后迁移可识别的本地历史。
+- 改进看板恢复与 NR BLER、漫游采集，对齐无线客户端和 DHCP 租约排序，修复 LuCI 概览。
+- 移除内置 512 MiB swap，修正同批可选 Docker 软件包的启动脚本。
+
 <!-- release:stock-accel-port-v2.3.3 -->
 ## v2.3.3 · cloud-build-stock-accel-port 正式版（构建 48001042130）
 
