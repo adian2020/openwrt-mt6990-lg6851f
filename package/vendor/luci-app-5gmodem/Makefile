@@ -5,6 +5,8 @@ LUCI_DESCRIPTION:=Manage the integrated MT6990 5G modem, cellular status, SMS, n
 LUCI_DEPENDS:=@TARGET_mediatek_mt6990 +luci-base +luci-app-pwmfan +rpcd-mod-ucode +rpcd-mod-iwinfo +ucode-mod-uci +ucode-mod-fs +ucode-mod-digest +ucode-mod-ubus +ucode-mod-uloop +lg6851f-modem-chain-only +iwinfo +curl +ca-bundle +coreutils-sha256sum +@LIBCURL_SMTP +@LIBCURL_HTTP
 LUCI_PKGARCH:=all
 LUCI_MINIFY_JS:=0
+# Keep the donor stylesheet byte-identical for the firmware image check.
+LUCI_MINIFY_CSS:=0
 PKG_RELEASE:=39
 PKG_BUILD_DEPENDS:=ucode/host
 
