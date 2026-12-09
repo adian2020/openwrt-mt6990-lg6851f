@@ -29,12 +29,11 @@
     "order": 20,
     "action": {
       "type": "view",
-      "path": "modem5g/sms_v20261015_3"
+      "path": "modem5g/sms_v3"
     },
     "depends": {
       "acl": [
-        "luci-app-5gmodem",
-        "luci-app-lg6851f-cellular"
+        "luci-app-5gmodem"
       ]
     }
   },

@@ -68,7 +68,7 @@ int main(int argc, char **argv)
 		memcpy(message.content, content, content_len);
 		message.content_length = (int32_t)content_len;
 	} else {
-		for (size_t i=0; i<content_len; i++) if ((content[i] < 32 || content[i] > 126) && content[i] != '\r' && content[i] != '\n') return 2;
+		for (size_t i=0; i<content_len; i++) if(content[i]<32 || content[i]>126) return 2;
 		memcpy(message.content, content, content_len);
 		message.content_length = (int32_t)content_len;
 	}

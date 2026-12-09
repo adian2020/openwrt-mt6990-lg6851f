@@ -168,6 +168,30 @@ print((r/'list').read_text() if sys.argv[1]=='AT+CMGL=\"ALL\"' else '\\r\\nOK\\r
         path=self.root/'etc/lg6851f-sms/pool.json';path.write_text('{broken')
         result=self.command('list',{'page':1});self.assertFalse(result['ok']);self.assertEqual(path.read_text(),'{broken')
 
+    def test_experimental_archive_is_imported_once_without_duplicate_live_sms(self):
+        legacy=self.root/'etc/lg6851f-cellular/sms.json'
+        legacy.parent.mkdir()
+        time='26/11/13,10:20:30+32'
+        raw=json.dumps({'version':1,'messages':[
+            {'direction':'in','number':'10086','time':time,'text':'hello\0','read':True},
+            {'direction':'out','number':'10010','time':'2026-11-12 09:00:00','text':'old outgoing'},
+        ],'hidden':['10000|'+time+'|locally deleted']})
+        legacy.write_text(raw)
+        extra=(f'+CMGL: 2,"REC READ","10000","","{time}"\r\n'
+               + 'locally deleted'.encode('utf-16-be').hex()+'\r\n')
+        modem=self.root/'list'
+        modem.write_text(extra+modem.read_text())
+        self.sync()
+        self.sync()
+        pool=json.loads((self.root/'etc/lg6851f-sms/pool.json').read_text())
+        rows={m['text']:m for m in pool['messages'].values()}
+        self.assertEqual(set(rows),{'hello','old outgoing'})
+        self.assertEqual(rows['hello']['status'],'read')
+        self.assertEqual(rows['hello']['indices'],[1])
+        self.assertIsNone(rows['old outgoing']['sim'])
+        self.assertEqual(rows['old outgoing']['indices'],[])
+        self.assertEqual(legacy.read_text(),raw)
+
     def test_boot_pending_does_not_touch_modem(self):
         self.binary('ubus',"print('{\"up\":false,\"pending\":true}')")
         self.assertFalse(self.command('sync-now')['ok']);self.assertFalse((self.root/'tmp/lg6851f-sms-snapshot.json').exists())
@@ -183,9 +207,9 @@ print((r/'list').read_text() if sys.argv[1]=='AT+CMGL=\"ALL\"' else '\\r\\nOK\\r
         self.assertFalse(self.command('sync-now')['ok'])
 
     def test_capacity_is_real_temporary_data_and_does_not_rewrite_archive(self):
-        self.binary('modem5g-at',"print('\\r\\n+CPMS: \"SM\",3,255,\"SM\",3,255,\"SM\",3,255\\r\\nOK\\r\\n')")
+        self.binary('modem5g-at',"print('\\r\\n+CPMS: \"MT\", 7, 100, \"SM\", 7, 50, \"SM\", 7, 50\\r\\nOK\\r\\n')")
         self.sync();before=(self.root/'etc/lg6851f-sms/pool.json').read_bytes()
-        value=self.run_uc('p.list(1)');self.assertEqual(value['sim_used'],3);self.assertEqual(value['sim_total'],255)
+        value=self.run_uc('p.list(1)');self.assertEqual(value['sim_used'],7);self.assertEqual(value['sim_total'],100)
         self.command('sync-now');self.assertEqual((self.root/'etc/lg6851f-sms/pool.json').read_bytes(),before)
 
     def test_fingerprint_prevents_deleting_reused_sim_index(self):

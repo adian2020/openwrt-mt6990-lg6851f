@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=lg6851f-modem-chain-only
 PKG_VERSION:=0.6
-PKG_RELEASE:=5
+PKG_RELEASE:=6
 
 MODEM_PROTO:=$(TOPDIR)/files/lib/netifd/proto/ql_datacall.sh
 NETWORK_DEFAULTS:=$(TOPDIR)/files/etc/uci-defaults/90-lg6851f-network

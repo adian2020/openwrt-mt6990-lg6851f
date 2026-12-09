@@ -1,0 +1,9 @@
+#!/bin/sh
+umask 077
+for link in /etc/rc.d/S97lg6851f-sms-inbox /etc/rc.d/K10lg6851f-sms-inbox; do
+	[ "$(readlink "$link" 2>/dev/null)" != ../init.d/lg6851f-sms-inbox ] || rm -f "$link"
+done
+mkdir -p /etc/lg6851f-sms
+chmod 700 /etc/lg6851f-sms
+/etc/init.d/lg6851f-sms-pool enable
+exit 0

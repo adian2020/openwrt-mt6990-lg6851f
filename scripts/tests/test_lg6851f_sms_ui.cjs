@@ -4,11 +4,11 @@ const {chromium}=require('playwright');
 const root=path.resolve(__dirname,'../..'),assets=root+'/package/vendor/luci-app-5gmodem/htdocs/luci-static/resources';
 const files={mu:fs.readFileSync(assets+'/modem5g/mu_v1.js','utf8'),adapter:fs.readFileSync(assets+'/modem5g/sms_mu_v1.js','utf8'),sms:fs.readFileSync(assets+'/view/modem5g/sms_v3.js','utf8'),forward:fs.readFileSync(assets+'/view/modem5g/forward_v2.js','utf8')};
 (async()=>{
- const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
+ const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,headless:true,args:['--no-sandbox']});
  try{for(const width of [320,390,1280])for(const theme of ['light','dark']){
   const page=await browser.newPage({viewport:{width,height:1000}}),errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.setContent(`<html data-darkmode="${theme==='dark'}"><meta name="viewport" content="width=device-width,initial-scale=1"><body><main class="main-right" style="padding:12px;min-width:0"></main><aside id="modal"></aside></body></html>`);
-  await page.addStyleTag({content:fs.readFileSync(root+'/package/vendor/luci-theme-aurora/htdocs/luci-static/aurora/main.css','utf8')+fs.readFileSync(assets+'/view/modem5g/sms_v1.css','utf8')});
+  await page.addStyleTag({content:fs.readFileSync(root+'/files/www/luci-static/aurora/main.css','utf8')+fs.readFileSync(assets+'/view/modem5g/sms_v1.css','utf8')});
   await page.evaluate(({mu,adapter,sms,forward})=>{
    window.E=(tag,attrs={},children=[])=>{const n=document.createElement(tag);for(const[k,v]of Object.entries(attrs)){if(typeof v==='function')n.addEventListener(k,v);else if(v!=null)n.setAttribute(k,v);}const add=x=>{if(Array.isArray(x))x.forEach(add);else if(x!=null)n.append(x instanceof Node?x:document.createTextNode(String(x)));};add(children);return n;};
    window.L={resolveDefault:(p,d)=>Promise.resolve(p).catch(()=>d),resource:s=>'/assets/'+s,bind:(fn,ctx)=>fn.bind(ctx)};

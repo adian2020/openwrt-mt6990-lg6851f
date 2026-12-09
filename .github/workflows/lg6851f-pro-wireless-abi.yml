@@ -313,24 +313,21 @@ jobs:
                          usr/share/lg6851f/owner-ssh-enrollment \
                          usr/share/rpcd/ucode/luci.lg6851fslots \
                          usr/share/ucode/luci/template/themes/aurora/header.ut \
-                         usr/share/ucode/lg6851f/cellular-engine.uc \
                          usr/bin/lg6851f-modem-lock usr/bin/lg6851f-modem-status \
                          usr/share/rpcd/ucode/fiberhomedash usr/sbin/lg6851f-dashboard-sampler \
                          www/luci-static/resources/fiberhome/common_v20261016_3.js \
                          www/luci-static/resources/view/modem5g/status_cells_ca_v20261021_27.js \
                          www/luci-static/resources/lg6851f/dashboard_cache_v20261022_44.js \
-                         www/luci-static/resources/lg6851f/cells_v20261021_27.js \
-                         www/luci-static/resources/view/modem5g/sms_v20261015_3.js; do
+                         www/luci-static/resources/lg6851f/cells_v20261021_27.js; do
             unsquashfs -cat "$rootfs" "$runtime" | cmp - "files/$runtime"
           done
           for path in usr/share/luci/menu.d/luci-app-5gmodem.json usr/share/luci/menu.d/luci-app-fiberhome.json \
-                      usr/share/rpcd/acl.d/luci-app-5gmodem.json usr/share/rpcd/ucode/luci.modem5g \
-                      etc/init.d/lg6851f-sms-inbox usr/libexec/lg6851f-cellular \
-                      usr/share/ucode/lg6851f/cellular-engine.uc \
-                      www/luci-static/resources/view/modem5g/sms_v20261015_3.js; do
+                      usr/share/rpcd/acl.d/luci-app-5gmodem.json usr/share/rpcd/ucode/luci.modem5g; do
             unsquashfs -cat "$rootfs" "$path" | cmp - "files/$path"
           done
-          for path in usr/libexec/lg6851f-sms-forward.uc usr/libexec/lg6851f-radio-collect.uc usr/bin/lg6851f-radio-collect; do
+          for path in usr/libexec/lg6851f-sms-forward.uc usr/libexec/lg6851f-sms-pool.uc \
+                      usr/share/ucode/lg6851f/sms-store.uc etc/init.d/lg6851f-sms-pool \
+                      usr/libexec/lg6851f-radio-collect.uc usr/bin/lg6851f-radio-collect; do
             unsquashfs -cat "$rootfs" "$path" | cmp - "package/vendor/luci-app-5gmodem/root/$path"
           done
           test -x "${roots[0]}/usr/bin/lg6851f-radio-collect"
@@ -345,11 +342,13 @@ jobs:
           done
           test -x "${roots[0]}/etc/rc.button/wps"
           test -x "${roots[0]}/etc/rc.wps/00-lg6851f-shortcuts"
-          for view in dashboard_v5 traffic_v2 forward_v2; do
+          for view in dashboard_v5 traffic_v2 forward_v2 sms_v3; do
             path="www/luci-static/resources/view/modem5g/$view.js"
             unsquashfs -cat "$rootfs" "$path" |
               cmp - "package/vendor/luci-app-5gmodem/htdocs/${path#www/}"
           done
+          unsquashfs -cat "$rootfs" www/luci-static/resources/view/modem5g/sms_v1.css |
+            cmp - package/vendor/luci-app-5gmodem/htdocs/luci-static/resources/view/modem5g/sms_v1.css
           for path in usr/share/luci/menu.d/luci-app-pwmfan.json usr/sbin/lg6851f-fan-control; do
             unsquashfs -cat "$rootfs" "$path" | cmp - "package/vendor/luci-app-pwmfan/root/$path"
           done
@@ -372,6 +371,11 @@ jobs:
           unsquashfs -cat "$rootfs" etc/uci-defaults/99-lg6851f-remove-swap |
             cmp - target/linux/mediatek/mt6990/base-files/etc/uci-defaults/99-lg6851f-remove-swap
           for excluded in www/luci-static/resources/view/network/{wireless,interfaces}.js \
+                          www/luci-static/resources/view/modem5g/sms_v20261015_3.js \
+                          etc/init.d/lg6851f-sms-inbox etc/rc.d/{S97,K10}lg6851f-sms-inbox \
+                          usr/libexec/lg6851f-cellular usr/share/rpcd/ucode/luci.lg6851fcell \
+                          usr/share/ucode/lg6851f/cellular-{core,engine}.uc \
+                          usr/share/rpcd/acl.d/luci-app-lg6851f-cellular.json \
                           usr/bin/ql_speed_monitor_mgr usr/lib/libql_speed_monitor.so \
                           etc/init.d/lg6851f-swap usr/sbin/lg6851f-swap etc/uci-defaults/99-lg6851f-swap \
                           etc/rc.d/{S96,K05}lg6851f-swap \
@@ -419,7 +423,7 @@ jobs:
           readelf -p .modinfo "$RUNNER_TEMP/pro-cake.ko" | grep -F 'vermagic=6.18.44 '
           for link in S18lg6851f_vendor_mlo_migrate S18lg6851f_power_tiers S19lg6851f-sta-uplink \
                       S20lg6851f-cpufreq S96lg6851f-fan-control S96lg6851f-power \
-                      S97lg6851f-sms-inbox S97lg6851f-wps-shortcuts S99lg6851f-wireless-warm; do
+                      S99lg6851f-sms-pool S97lg6851f-wps-shortcuts S99lg6851f-wireless-warm; do
             unsquashfs -ll "$rootfs" "etc/rc.d/$link" | grep -F "/etc/rc.d/$link -> ../init.d/${link:3}"
           done
           for path in usr/bin/htop usr/bin/iperf3 usr/lib/uhttpd_ucode.so \
