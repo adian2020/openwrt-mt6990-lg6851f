@@ -50,7 +50,14 @@ function cfgline(name,value) { return name+' = "'+replace(replace(replace(''+val
 function deliver(config,channel,message,key,dir,part) {
 	if(channel=='sms') {
 		if(replace(part.phone,/^\+/,'')==replace(message.from,/^\+/,''))return {state:'blocked',reason:'已拦截转发到原发件人'};
-		let code=run(['/usr/bin/modem5g-sms-send','--ucs2',part.phone,part.hex],28);
+		let args=['/usr/bin/modem5g-sms-send','--ucs2',part.phone,part.hex];
+		let code=run(args,28);
+		// Exit 75 occurs before submission while the shared SMS lock is busy.
+		// Let an overlapping inbox scan finish before spending a ledger attempt.
+		for(let retry=0;code==75 && retry<6;retry++) {
+			sleep(2000);
+			code=run(args,28);
+		}
 		return code==0?{state:'sent'}:code==75?{state:'retry',reason:'短信发送接口忙'}:code==2?{state:'failed',reason:'短信编码或长度无效'}:{state:'uncertain',reason:'短信未确认提交，请人工核对后重试'};
 	}
 	let request='silent\nshow-error\nconnect-timeout = 10\nmax-time = '+(channel=='webhook'?config.webhook_timeout:25)+'\nmax-filesize = 65536\n';
