@@ -1,6 +1,6 @@
 #!/usr/bin/ucode
 'use strict';
-import { open, readfile, rename, mkdir, chmod, mkdtemp, unlink, rmdir } from 'fs';
+import { open, readfile, rename, mkdir, chmod, mkdtemp, unlink, rmdir, stat } from 'fs';
 import { cursor } from 'uci';
 import * as forward from 'lg6851f.forward';
 import * as sms from 'lg6851f.sms';
@@ -10,6 +10,8 @@ const LEDGER='/etc/lg6851f-sms-forward/state.json';
 const STATUS='/tmp/lg6851f-sms-forward-status.json';
 const TEST='/tmp/lg6851f-sms-forward-test';
 const RETRY='/tmp/lg6851f-sms-forward-retry';
+const SNAPSHOT='/tmp/lg6851f-sms-snapshot.json';
+const BOOT=trim(readfile('/proc/sys/kernel/random/boot_id')||'');
 function quote(value) { return "'"+replace(''+value,"'","'\\''")+"'"; }
 function run(argv,seconds) { return system('/usr/bin/timeout '+(seconds||35)+' '+join(' ',map(argv,quote))+' >/dev/null 2>&1'); }
 function atomic(path,value) {
@@ -23,6 +25,10 @@ function atomic(path,value) {
 	if(path==LEDGER && system('/bin/sync')!=0)die('无法同步短信去重记录');
 }
 function load_json(path) { try { return json(readfile(path)||'null'); } catch(e) { return null; } }
+function snapshot_version() {
+	let info=stat(SNAPSHOT);
+	return info?sprintf('%d:%d',info.inode,info.mtime):null;
+}
 function config() {
 	let uci=cursor(); uci.load(CONFIG);
 	let raw=uci.get_all(CONFIG,'main')||{},checked=forward.validate(raw);
@@ -112,9 +118,14 @@ function cycle(config,dir) {
 	let sim=hash(identity?identity[2]:'test',dir), revision=config.revision||'initial';
 	let messages=[], incomplete=0;
 	if(!test) {
-		let code=system('/usr/bin/lg6851f-sms-list >'+quote(dir+'/list')+' 2>/dev/null');
-		if(code!=0){status({state:'source_unavailable',message:'短信接口暂不可用，稍后重试'});return;}
-		let parsed=forward.parse_sms(readfile(dir+'/list'));
+		let snapshot=load_json(SNAPSHOT), age=time()-(snapshot?.updated??0);
+		let raw=snapshot?.boot_id==BOOT&&snapshot?.sim==sim&&age>=0&&age<=45&&type(snapshot.raw)=='string'?snapshot.raw:null;
+		if(raw==null){
+			let code=system('/usr/bin/lg6851f-sms-list >'+quote(dir+'/list')+' 2>/dev/null');
+			if(code!=0){status({state:'source_unavailable',message:'短信接口暂不可用，稍后重试'});return;}
+			raw=readfile(dir+'/list');
+		}
+		let parsed=forward.parse_sms(raw);
 		if(parsed.error){status({state:'source_unavailable',message:parsed.error});return;}
 		messages=parsed.messages;incomplete=parsed.incomplete;
 	}
@@ -210,6 +221,7 @@ mkdir('/etc/lg6851f-sms-forward',0o700);chmod('/etc/lg6851f-sms-forward',0o700);
 let board=trim(readfile('/tmp/sysinfo/board_name')||'');
 if(index(['fiberhome,lg6851f','fiberhome_lg6851f'],board)<0)exit(95);
 for(;;) {
+	let snapshot=snapshot_version();
 	let value=config(), checked=forward.validate(value);
 	if(checked.error){status({state:'invalid_config',message:checked.error});exit(22);}
 	if(!value.enabled){status({state:'disabled',message:'短信转发已关闭'});exit(0);}
@@ -221,5 +233,8 @@ for(;;) {
 	for(let name in ['hash','hash.out','list','payload','curl.conf','response','http'])unlink(dir+'/'+name);
 	rmdir(dir);
 	if(failed)exit(5);
-	sleep(value.interval*1000);
+	for(let i=0;i<value.interval;i++){
+		sleep(1000);
+		if(snapshot_version()!=snapshot)break;
+	}
 }

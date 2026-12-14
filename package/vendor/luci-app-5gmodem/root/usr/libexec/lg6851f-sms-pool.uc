@@ -21,25 +21,29 @@ function ready(){
  let source='\n'+(readfile('/tmp/lg6851f-modem-status.state')||''),updated=match(source,/\nUPDATED=([0-9]+)/),uptime=+(split(readfile('/proc/uptime')||'0',' ')[0]);
  return uptime>=120&&updated&&time()-+updated[1]>=0&&time()-+updated[1]<90&&match(source,/\nREGISTERED=YES(\r?\n|$)/)&&match(source,/\nRADIO=[^\n]*_ON(\r?\n|$)/);
 }
+function probe_capacity(){
+ let lock=open('/var/lock/lg6851f-sms-operation.lock','ae',0o600);
+ if(!lock?.lock('xn')){lock?.close();return null;}
+ let result;
+ try{result=capture(['/usr/bin/modem5g-at','AT+CPMS?'],4);}
+ catch(e){lock.lock('u');lock.close();return null;}
+ lock.lock('u');
+ lock.close();
+ let m=match(result.text,/\+CPMS:\s*"[^"]*"\s*,\s*([0-9]+)\s*,\s*([0-9]+)/)||
+       match(result.text,/\+CPMS:\s*([0-9]+)\s*,\s*([0-9]+)/);
+ return result.code==0&&m&&+m[1]<=+m[2]&&+m[2]>0?{at:time(),used:+m[1],total:+m[2]}:null;
+}
 function sync_pool(){
  if(!ready())return {ok:false,error:'等待蜂窝网络稳定后同步'};
- let sim=store.identity(),r=capture(['/usr/bin/lg6851f-sms-list'],65,true);
+ // Read the count before the list so an arrival during the scan can still wake the next scan.
+ let sim=store.identity(),probe=probe_capacity(),r=capture(['/usr/bin/lg6851f-sms-list'],65,true);
  if(r.code!=0){let stage=match(r.text,/SMS_STAGE=(operation_lock|text_mode|charset|list) RC=([0-9]+)/);return {ok:false,stage:stage?stage[1]:'sim_list',code:r.code,error:r.code==75?'短信通道忙，稍后自动重试':'SIM短信读取失败（'+(stage?stage[1]:'list')+'，退出码'+r.code+'），请核对短信接口'};}
  let parsed=forward.parse_sms(r.text);
  if(parsed.error||sim!=store.identity())return {ok:false,error:parsed.error||'SIM已变化，未采用旧数据'};
  let saved=store.ingest(sim,parsed,null);if(!saved.ok)return saved;
- let previous=load(store.SNAPSHOT),capacity=previous?.boot_id==BOOT&&previous?.sim==sim?previous.capacity:null;
- if(!capacity||time()-capacity.at>120){
-  let caplock=open('/var/lock/lg6851f-sms-operation.lock','a',0o600);
-  if(caplock?.lock('xn')){
-   let cp=capture(['/usr/bin/modem5g-at','AT+CPMS?'],12);
-   let m=match(cp.text,/\+CPMS:\s*"[^"]*"\s*,\s*([0-9]+)\s*,\s*([0-9]+)/)||
-         match(cp.text,/\+CPMS:\s*([0-9]+)\s*,\s*([0-9]+)/);
-   if(cp.code==0&&m&&+m[1]<=+m[2]&&+m[2]>0)capacity={at:time(),used:+m[1],total:+m[2]};
-   caplock.close();
-  }else if(caplock)caplock.close();
- }
- store.atomic(store.SNAPSHOT,{boot_id:BOOT,sim,updated:time(),raw:r.text,capacity});return {ok:true};
+ let previous=load(store.SNAPSHOT),capacity=probe??(previous?.boot_id==BOOT&&previous?.sim==sim?previous.capacity:null);
+ store.atomic(store.SNAPSHOT,{boot_id:BOOT,sim,updated:time(),raw:r.text,capacity});
+ return {ok:true,probe,sim};
 }
 function public_job(){
  let j=load(store.JOB);if(!j)return {running:false,done:false};
@@ -119,8 +123,28 @@ function main(){
  if(cmd!='run')return {ok:false,error:'无效操作'};
  let daemon=open('/var/lock/lg6851f-sms-pool-daemon.lock','a',0o600);if(!daemon?.lock('xn'))return {ok:false,error:'短信归档服务已运行'};
  mkdir('/etc/lg6851f-sms',0o700);chmod('/etc/lg6851f-sms',0o700);
- for(;;){try{let pending=load(store.JOB);if(pending?.running&&pending.boot_id==BOOT)process_job(pending.id);unlink(REQUEST);let r=sync_pool();store.atomic('/tmp/lg6851f-sms-pool-status.json',{...r,updated:time(),boot_id:BOOT});}catch(e){store.atomic('/tmp/lg6851f-sms-pool-status.json',{ok:false,error:'短信归档失败，已保留原文件',updated:time(),boot_id:BOOT});}
-  for(let i=0;i<30;i++){sleep(1000);if(readfile(REQUEST)!=null||public_job().running)break;}
+ for(;;){
+  let baseline=null,sim=null;
+  try{
+   let pending=load(store.JOB);if(pending?.running&&pending.boot_id==BOOT)process_job(pending.id);
+   unlink(REQUEST);
+   let result=sync_pool();
+   baseline=result.probe;sim=result.sim;
+   delete result.probe;delete result.sim;
+   store.atomic('/tmp/lg6851f-sms-pool-status.json',{...result,updated:time(),boot_id:BOOT});
+  }catch(e){store.atomic('/tmp/lg6851f-sms-pool-status.json',{ok:false,error:'短信归档失败，已保留原文件',updated:time(),boot_id:BOOT});}
+  let start=monotonic(),next_probe=start+5;
+  while(monotonic()-start<30){
+   sleep(1000);
+   if(stat(REQUEST)||public_job().running)break;
+   let now=monotonic();
+   if(!baseline||now<next_probe||now-start>=30)continue;
+   next_probe=now+5;
+   if(store.identity()!=sim)break;
+   if(!ready())continue;
+   let current=probe_capacity();
+   if(current&&(current.used!=baseline.used||current.total!=baseline.total))break;
+  }
  }
 }
 try{printf('%J\n',main());}catch(e){printf('%J\n',{ok:false,error:'无法读取或保存短信数据，已保留原文件'});exit(5);}
