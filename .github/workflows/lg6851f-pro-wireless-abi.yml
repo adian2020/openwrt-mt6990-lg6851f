@@ -1,8 +1,6 @@
 name: LG6851F Pro Experimental Image
 
 on:
-  push:
-    branches: [cloud-build-stock-accel-port]
   workflow_dispatch:
 
 permissions:
