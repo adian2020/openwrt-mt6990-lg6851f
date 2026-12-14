@@ -98,6 +98,10 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
    assert.equal(await page.locator('#mud-tr-month').textContent(),'0 B');
    assert.equal(await page.locator('#mud-tr-left').textContent(),'100 GB');
    await page.evaluate(()=>resolveDetails(data));
+   await page.evaluate(()=>vm.paint({...data,collector_stale:true,cells:{stale:true},
+    radio_request:{status:'reading',updated:Date.now()/1000,message:'更新中'}}));
+   assert.equal(await page.locator('#mud-live-state').count(),0);
+   assert.equal(await page.locator('#mud-slow-progress').textContent(),'');
    for(const state of ['pending','waiting','confirmed','failed','unknown']){
     await page.evaluate(state=>vm.paint({...data,boot_confirmation:{state,exit_code:state==='failed'?75:0}}),state);
     assert.equal(await page.locator('#mud-boot-confirm').count(),0);
@@ -169,7 +173,7 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
    assert.deepEqual(await cellRows.locator('tr td:first-child').allTextContents(),['LTE B3 ★']);
    assert.equal(await wifiCards.count(),0,'old wireless clients are dropped after reboot');
    assert.equal(await leaseCards.count(),0);
-   assert.equal(await page.locator('#mud-wcl').textContent(),'正在更新');
+   assert.equal(await page.locator('#mud-wcl').textContent(),'未获取');
    await page.evaluate(async()=>{
     window.stock.cell.current_cells=[];
     window.stock.wireless={sample_id:'2',wifi:{available:true,boot_id:'second-boot',clients:[],clients_n:0}};
@@ -217,7 +221,7 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
    assert.equal(await page.locator('#mud-cpu').textContent(),'4.0%');
    assert.equal(await page.locator('#mud-ram').textContent(),'25.0%');
    assert.equal(await page.locator('#mud-disk').textContent(),'50%');
-   assert.equal(await page.locator('#mud-wcl').textContent(),'正在更新');
+   assert.equal(await page.locator('#mud-wcl').textContent(),'未获取');
    await page.evaluate(async()=>{
     window.stock=readyStock;
     await vm.sample();

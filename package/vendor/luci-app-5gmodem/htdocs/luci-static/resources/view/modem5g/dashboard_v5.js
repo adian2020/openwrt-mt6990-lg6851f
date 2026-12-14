@@ -81,7 +81,6 @@ return view.extend({
     <div class="mud-rat" id="mud-rat">--<span class="mud-bars" id="mud-bars"><i style="height:25%"></i><i style="height:45%"></i><i style="height:65%"></i><i style="height:85%"></i><i style="height:100%"></i></span></div>
     <div class="mud-op" id="mud-op">--</div>
     <div class="mud-cellline" id="mud-cellline"></div>
-    <div class="mud-note" id="mud-live-state" role="status" hidden><span id="mud-live-text"></span></div>
   </div>
   <div class="mud-hero-r">
     <div class="mud-rsrp" id="mud-rsrp">--</div>
@@ -222,7 +221,7 @@ return view.extend({
   this.detachThemes=[...this.root.querySelectorAll('.fhd-dashboard')].map(node=>stockTheme.attach(node));
   this.root.querySelector('.mud-hero-meta').append(E('span',{'class':'mud-chip',title:'单 SIM，使用 modem5g 数据接口'},'当前 SIM'));
   this.fanVisual=F.create();this.q('fan-visual').append(this.fanVisual);
-  this.display=displayStore.create(this.root,displayOptions);this.display.start();
+  this.display=displayStore.create(this.root,displayOptions);
   if(fan?.available)this.paintFan(fan);
   this.unsubscribeWireless=sharedWireless.subscribe(frame=>this.paintClients(frame));
   if(stock?.status)this.paintSnapshot(stock);
@@ -320,7 +319,6 @@ return view.extend({
     this.display.context(cell,null);this.paintCell(this.data);
    }
    else if(this.display.items.rsrp)this.display.pending.rsrp=true;
-   this.display.paintNotes();
   }finally{this.sampling=false;}
  },
  paintSnapshot(stock){
@@ -353,7 +351,7 @@ return view.extend({
    }
   }
   this.previous=current;
-  this.display.paintNotes();if(!this.display.lastWrite)this.display.flush();
+  if(!this.display.lastWrite)this.display.flush();
  },
  paintCpu(cpu){
   if(!Number.isFinite(cpu)||cpu<0||cpu>100)return;
@@ -403,7 +401,7 @@ return view.extend({
   });
   this.set('op',data.modem?.operator?(data.modem.operator+(score==null?'':' · 信号 '+label+' '+score.toFixed(1)+' 分')):null);
   this.set('cellline',serving?bandLabel(serving)+' · PCI '+text(serving.pci)+' · ARFCN '+text(serving.arfcn):
-   data.network?.up===false||data.network?.up===0?'蜂窝未连接':'小区数据更新中');
+   data.network?.up===false||data.network?.up===0?'蜂窝未连接':null);
   this.paintField('rsrp',sig.rsrp,()=>{
    this.q('rsrp').replaceChildren(document.createTextNode(Number.isFinite(sig.rsrp)?sig.rsrp.toFixed(1):'未获取'),E('small',{},Number.isFinite(sig.rsrp)?' dBm':''));
    this.q('rsrp').style.color=color;
@@ -503,11 +501,8 @@ return view.extend({
   this.set('fwos',info?.fw??(data.release?.match(/DISTRIB_DESCRIPTION=['"]([^'"]+)/)?.[1]||data.release));
   this.set('model',data.model||info?.model);this.set('modem',m.updated||cell?.health?.alive?'在线':null);this.set('carr',m.operator);this.set('plmn',m.plmn);
   this.paintIdentity();
-  const requestAge=Date.now()/1000-data.radio_request?.updated,readExpired=data.radio_request?.status==='reading' && !(requestAge>=0 && requestAge<130);
-  this.q('slow-progress').textContent=(readExpired?'后台读取未完成':data.radio_request?.message) || (data.initializing?'后台正在采集状态':data.collector_stale?'后台采集暂未更新，当前显示缓存数据':'');
   this.q('btn-modem').disabled=data.modem_restart==='running';
-  if(data.modem_restart==='failed')this.q('slow-progress').textContent='模组协议栈重启失败，请查看模组重启日志';
-  if(data.radio_details?.stale || data.cells?.stale)this.q('slow-progress').textContent+=' · 显示上次有效数据，后台继续更新';
+  this.q('slow-progress').textContent=data.modem_restart==='failed'?'模组协议栈重启失败，请查看模组重启日志':'';
   this.q('btn-data').classList.toggle('on',!!wanUp);this.q('btn-radio').classList.toggle('on',/STATE_ON/.test(m.radio||''));this.q('btn-wifi').classList.toggle('on',wifiUp);
  },
  setMarkup(node,markup){
@@ -523,7 +518,7 @@ return view.extend({
  paintClients(frame){
   let wifi=frame?.wifi;
   if(wifi?.boot_id&&this.stock?.boot_id&&wifi.boot_id!==this.stock.boot_id)wifi=null;
-  this.set('wcl',wifi?.clients_n==null?'正在更新':wifi.clients_n+' 台');
+  this.set('wcl',wifi?.clients_n==null?null:wifi.clients_n+' 台');
   if(wifi?.confirmed_off)this.display.clear.wifi=true;
   this.paintField('clist',wifi?.clients_n,()=>this.setMarkup(this.q('clist'),stockDashboard.wifiClientRows(wifi)));
  },
