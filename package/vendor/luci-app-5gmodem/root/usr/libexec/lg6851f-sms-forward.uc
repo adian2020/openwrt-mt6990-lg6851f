@@ -108,18 +108,26 @@ function deliver(config,channel,message,key,dir,part) {
 function cycle(config,dir) {
 	let state=load_json(LEDGER), test=trim(readfile(TEST)||'');
 	if(state && readfile(RETRY)) {
-		for(let key,job in state.jobs)for(let channel in ['webhook','smtp','sms'])for(let item in job[channel]||[]) {
-			if(index(['uncertain','failed','inflight','retry'],item.state)>=0){item.state='retry';item.next=0;item.attempts=0;}
+		for(let key,job in state.jobs) {
+			if(job.baseline)continue;
+			for(let channel in ['webhook','smtp','sms'])for(let item in job[channel]||[]) {
+				if(index(['uncertain','failed','inflight','retry'],item.state)>=0){item.state='retry';item.next=0;item.attempts=0;}
+			}
 		}
 		atomic(LEDGER,state);unlink(RETRY);
 	}
 	let source=readfile('/tmp/lg6851f-modem-status.state')||'', identity=match(source,/(^|\n)ICCID=([^\r\n]+)/);
 	if(!test&&!identity){status({state:'waiting_sim',message:'等待SIM身份与短信服务就绪'});return;}
 	let sim=hash(identity?identity[2]:'test',dir), revision=config.revision||'initial';
+	if(!state || state.version!=1)state={version:1,source:null,jobs:{}};
+	// A ledger from the experimental inbox may have covered only one mailbox.
+	let source_key=sim+':'+revision, first=state.source!=source_key||state.mailboxes!=null, present={};
 	let messages=[], incomplete=0;
 	if(!test) {
-		let snapshot=load_json(SNAPSHOT), age=time()-(snapshot?.updated??0);
-		let raw=snapshot?.boot_id==BOOT&&snapshot?.sim==sim&&age>=0&&age<=45&&type(snapshot.raw)=='string'?snapshot.raw:null;
+		// Establish a new baseline from a live scan, never a pre-change snapshot.
+		let snapshot=first?null:load_json(SNAPSHOT), age=time()-(snapshot?.updated??0);
+		let raw=snapshot?.boot_id==BOOT&&snapshot?.sim==sim&&snapshot.updated>(state.baseline_at??0)&&
+			age>=0&&age<=45&&type(snapshot.raw)=='string'?snapshot.raw:null;
 		if(raw==null){
 			let code=system('/usr/bin/lg6851f-sms-list >'+quote(dir+'/list')+' 2>/dev/null');
 			if(code!=0){status({state:'source_unavailable',message:'短信接口暂不可用，稍后重试'});return;}
@@ -133,15 +141,17 @@ function cycle(config,dir) {
 		unlink(TEST);
 		messages=[{from:'LG6851F',time:''+time(),text:'这是一条短信转发测试消息。',test,device:trim(readfile('/proc/sys/kernel/hostname')||'OpenWrt')}];
 	}
-	// A test never replaces the real SIM's durable baseline.
-	if(!state || state.version!=1)state={version:1,source:null,jobs:{}};
-	// A ledger from the experimental inbox may have covered only one mailbox.
-	let source_key=sim+':'+revision, first=state.source!=source_key||state.mailboxes!=null, present={};
+	// Keep existing delivery records without offering them to the new channels.
+	if(!test&&first)for(let key,job in state.jobs)job.baseline=true;
 	for(let message in messages) {
 		message.device=trim(readfile('/proc/sys/kernel/hostname')||'OpenWrt');
 		let key=hash(sprintf('%J',[sim,message.from,message.time,message.text,message.test||'']),dir);
 		present[key]=true;
-		if(!test&&first){state.jobs[key] ||= {baseline:true,at:time()};continue;}
+		if(!test&&first){
+			let job=state.jobs[key] ||= {at:time()};
+			job.baseline=true;
+			continue;
+		}
 		if(state.jobs[key]?.baseline || (!test&&!forward.eligible(config,message)))continue;
 		let job=state.jobs[key] ||= {at:time()};
 		for(let channel in ['webhook','smtp','sms']) {
@@ -168,7 +178,13 @@ function cycle(config,dir) {
 			}
 		}
 	}
-	if(!test&&first){state.source=source_key;delete state.mailboxes;atomic(LEDGER,state);status({state:'ready',message:'已有短信已建立基线，等待新增短信',incomplete});}
+	if(!test&&first){
+		state.source=source_key;
+		state.baseline_at=time();
+		delete state.mailboxes;
+		atomic(LEDGER,state);
+		status({state:'ready',message:'已有短信已建立基线，等待新增短信',incomplete});
+	}
 	else if(!length(messages))status({state:'ready',message:'等待新增短信',incomplete});
 	else if(!test){let previous=load_json(STATUS)||{};status({source_checked_at:time(),incomplete,state:index(['sent','retry','failed','uncertain','blocked'],previous.state)>=0?previous.state:'ready'});}
 	// Keep a bounded rolling ledger. Entries still present in the inbox survive.
