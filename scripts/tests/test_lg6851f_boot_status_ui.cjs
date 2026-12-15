@@ -117,6 +117,48 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
    assert.equal(await page.locator('#mud-qci').textContent(),'8');
    assert.equal(await page.locator('#mud-qci').getAttribute('title'),'CID 2 · 3gnet');
    assert((await page.locator('#mud-radio-metrics').textContent()).includes('QPSK / 64QAM'));
+   await page.evaluate(()=>{
+    window.originalStock=structuredClone(stock);
+    Object.assign(stock.cell.nr,{arfcn:633984,pci:17,dl_mcs:0,ul_mcs:0});
+    Object.assign(stock.cell,{reg:{act:11,stat:1},ca:{valid:1,age:8,dl_total_mhz:200,
+     carriers:[{role:'pcc',rat:'nr',arfcn:633984,pci:17,dl_mcs:0,ul_mcs:17}]}});
+    Object.assign(stock.cell.qos,{dl:512,ul:102.4});
+    window.radioDetails={radio_epoch:'nr-epoch',bler_age:1,stale:true,parsed:{bler:{nr:{dl_raw:6,ul_raw:10}}}};
+    vm.details={...data,radio_details:radioDetails};
+    vm.paintSnapshot(stock);
+    vm.display.flush();
+    const key='lg6851f.dashboard.mud.display.v1';
+    const saved=JSON.parse(localStorage.getItem(key));
+    for(const entry of Object.values(saved.items))entry.at-=5*60*1000;
+    localStorage.setItem(key,JSON.stringify(saved));
+    vm.display.dirty=false;
+    vm.unload();
+   });
+   await page.evaluate(async()=>{
+    window.fullStock=structuredClone(stock);
+    window.stock={...stock,cell:{radio_epoch:'nr-epoch',error:'stale_signal',sig:{},health:{alive:0,signal_valid:0}}};
+    document.querySelector('main').replaceChildren(vm.render(await vm.load()));
+    await vm.sample(true);
+   });
+   assert.match(await page.locator('#mud-rsrp').textContent(),/-91.5/);
+   assert.match(await page.locator('#mud-radio-metrics').textContent(),/MCS 下\/上0 \/ 17/);
+   assert.equal(await page.locator('#mud-bler').textContent(),'6 / 10');
+   assert.equal(await page.locator('#mud-bler-row').isVisible(),true);
+   assert.deepEqual(await page.locator('#mud-roaming,#mud-reg,#mud-qci,#mud-bw,#mud-ambr').allTextContents(),
+    ['否','已注册','200 MHz','8','512 Mbps / 102.4 Mbps']);
+   await page.evaluate(async()=>{
+    window.stock=fullStock;
+    stock.cell.sig.rsrp=-93;
+    stock.cell.ca.carriers[0].ul_mcs=19;
+    await vm.sample(true);
+   });
+   assert.match(await page.locator('#mud-rsrp').textContent(),/-93/);
+   assert.match(await page.locator('#mud-radio-metrics').textContent(),/MCS 下\/上0 \/ 19/);
+   await page.evaluate(()=>{
+    window.stock=originalStock;
+    vm.details=data;
+    vm.paintSnapshot(stock);
+   });
    const currentCells=page.locator('.fhd-current-cells');
    const cellRows=page.locator('#fhd-neigh');
    assert.equal(await currentCells.locator('h3').textContent(),'当前小区');

@@ -162,9 +162,10 @@ function plug_power_snapshot() {
 
 function storejson(path, tmp, data) {
 	try {
-		writefile(tmp, sprintf('%J', data));
-		rename(tmp, path);
+		let value = sprintf('%J', data);
+		return writefile(tmp, value) == length(value) && rename(tmp, path);
 	} catch (e) { }
+	return false;
 }
 
 /* ucode has no function hoisting: every helper must be declared before the
@@ -616,6 +617,9 @@ function fast_radio() {
 function remember_radio(sample) {
  if (access(CONTROL_ACTIVE) || sample.radio_context != radio_cache_scope()) return null;
  let previous = loadjson(FAST_CACHE), now = time();
+ // Registration value 4 is unknown, so a temporary read cannot supersede
+ // a previous registration and MCS sample in the same radio session.
+ if (sample.reg == 4) { sample.reg = null; sample.reg_ts = null; }
  let registered = is_registered(sample.reg);
  let denied = sample.reg != null && !registered;
  let state = readkv(STATE), state_ts = intval(state.UPDATED);
@@ -824,7 +828,8 @@ function collect_inner(fast,ca_reserved) {
 
 		/* "<rat>_ambr",<valid>,<valid>,<net dl>,<net ul>,<valid>,<valid>,<ims dl>,<ims ul> */
 		let ambr = qnwcfg(atrun(sprintf('AT+QNWCFG="%s_ambr"', key)));
-		if (ambr) phy.ambr = {
+		let got_ambr = ambr && (intval(ambr[2]) > 0 || intval(ambr[3]) > 0);
+		if (got_ambr) phy.ambr = {
 			dl_kbps: intval(ambr[2]), ul_kbps: intval(ambr[3]),
 			ims_dl_kbps: intval(ambr[6]), ims_ul_kbps: intval(ambr[7])
 		};
@@ -859,11 +864,25 @@ function collect_inner(fast,ca_reserved) {
 			let cmd = lte_serving ? 'AT+CGEQOSRDP=' : 'AT+C5GQOSRDP=';
 			qos = dynamic_qos(atrun(cmd + context.cid), context.cid, kind);
 		}
-		phy.qci = qos?.value ?? null;
-		phy.qos_kind = qos?.kind ?? null;
-		phy.qos_cid = qos?.cid ?? null;
-		phy.qos_apn = context?.apn ?? null;
+		if (qos) {
+			phy.qci = qos.value;
+			phy.qos_kind = qos.kind;
+			phy.qos_cid = qos.cid;
+			phy.qos_apn = context.apn;
+		} else if ((context && (phy.qos_cid != context.cid || phy.qos_apn != context.apn)) ||
+		           (apn && phy.qos_apn && lc(apn) != lc(phy.qos_apn))) {
+			delete phy.qci;
+			delete phy.qos_kind;
+			delete phy.qos_cid;
+			delete phy.qos_apn;
+		}
 
+		// Publish the bearer data before optional identity reads can exhaust the batch.
+		out.phy = phy;
+		if (got_ambr || qos || phy.bw_ts>=(out.ts??0))
+			out.metadata_ts = time();
+		if (scope == cell_context().scope)
+			storejson(CACHE, CACHE_NEW, out);
         fresh_radio=refresh_radio_due(fresh_radio);
 		let ident = out.ident ?? null;
 		let ident_ts = intval(out.ident_ts);
@@ -1515,7 +1534,7 @@ function build_cell(display_only) {
 		/* the timestamp follows the AT snapshot so the page redraws the slow
 		 * panels only when the band/neighbour data really changed */
 		ts: intval(cache?.slow_ts) ?? intval(cache?.ts) ?? time(),
-        metadata_ts: intval(cache?.ecell_ts) ?? intval(cache?.slow_ts),
+        metadata_ts: intval(cache?.metadata_ts) ?? intval(cache?.slow_ts) ?? intval(cache?.ecell_ts),
 		radio_epoch: context.epoch,
         display_only: display_only?true:false,
 		health: { alive: health.alive, registered: health.registered, signal_valid: health.signal_valid, age: health.age, response_age: health.response_age, retained: health.retained, stale: health.stale, delayed:health.delayed, source:health.source, reason: health.reason },
@@ -1643,9 +1662,10 @@ function sampler_tick(cfg,defer_slow) {
  }
  // All automatic AT scheduling belongs to this lane. Cache TTLs enforce 25s/60s cadence.
  if(!defer_slow && (active||radio_active)){
+  if(frame?.status?.info?.wan?.up&&!collect_running(LOCK)&&!collect_running(LOCK_FAST))
+   kick_radio_details(frame.cell,now);
   kick_ca();kick_radio(cfg,radio_active);
   if(access(CA_PENDING)&&ca_ready()&&!collect_running(LOCK)&&!collect_running(LOCK_FAST))kick_collect(true,'fast',cfg);
-  if(frame?.status?.info?.wan?.up)kick_radio_details(frame.cell,now);
  }
  guard.lock('u');guard.close();
 }
@@ -1687,9 +1707,14 @@ function sampler_loop() {
 function kick_radio_details(cell, uptime) {
  if(!cell?.health?.registered||cell.cfun===0||cell.reg?.act==7||!cell.nr?.band||
     !cell.radio_epoch||uptime<90||access(CONTROL_ACTIVE))return;
+ let attempt='/tmp/lg6851f-radio-attempt';
+ let last=loadjson(attempt);
+ if(last?.epoch==cell.radio_epoch && time()-last.ts>=0 && time()-last.ts<20)return;
  let request=loadjson('/tmp/lg6851f-radio-request.json');
  let age=time()-(request?.updated??0);
- if(age>=0&&age<120)return;
+ let interval=request?.status=='error'?30:request?.status=='no_bler'?60:120;
+ if(age>=0&&age<interval&&(request?.status=='reading'||request?.radio_epoch==cell.radio_epoch))return;
+ if(!storejson(attempt,attempt+'.new',{epoch:cell.radio_epoch,ts:time()}))return;
  let child=popen('/usr/bin/lg6851f-radio-collect --auto '+shellquote(cell.radio_epoch)+' >/dev/null 2>&1 </dev/null &','r');
  child?.close?.();
 }

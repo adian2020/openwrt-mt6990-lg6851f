@@ -8,10 +8,11 @@ function publish(path,data){
  fs.unlink(file);fs.rmdir(dir);return ok;
 }
 function state(status,message){
- return publish('/tmp/lg6851f-radio-request.json',{status,message,boot_id,updated:time()});
+ return publish('/tmp/lg6851f-radio-request.json',{status,message,boot_id,radio_epoch,updated:time()});
 }
 function capture(command){let p=fs.popen(command+' 2>&1','r');let output=p?.read?.('all')||'',code=p?.close?.();return {output,code:code ?? 5};}
 let automatic=ARGV[0]=='--auto',radio_epoch=automatic?ARGV[1]:null;
+const generation=fs.readfile('/tmp/lg6851f-modem-radio-generation');
 let netraw=capture("/bin/ubus -t 2 call network.interface.modem5g status"),net;
 try{net=json(netraw.output);}catch(e){}
 if(!net?.up || (net.uptime ?? 0)<5)exit(0);
@@ -22,7 +23,7 @@ if(old?.scope && old.scope!=scope){for(let name in ['cells','radio-details','qos
 if(automatic) {
  if(!radio_epoch||(net.uptime??0)<30)exit(0);
  if(old?.boot_id==boot_id&&old.radio_epoch==radio_epoch&&old.scope==scope&&
-    time()-old.updated>=0&&time()-old.updated<120)exit(0);
+    time()-(old.bler_updated??0)>=0&&time()-(old.bler_updated??0)<120)exit(0);
 } else {
  // The stock sampler already owns these AT reads when the dashboard is open.
  let cells=capture("/usr/bin/timeout 12 /usr/bin/modem5g-at 'AT+ECELL'");
@@ -38,10 +39,24 @@ if(automatic) {
 // 自动轮询复用同一个厂商采集器；新数据失败时不覆盖旧结果。
 if(!state('reading','正在后台读取无线参数'))exit(1);
 let result=capture('/usr/bin/timeout -k 10 120 /usr/bin/lg6851f-modem-details --with-bler'),parsed=radio.parse(result.output);
-if(result.code || !parsed.complete){
+if(fs.stat('/tmp/lg6851f-modem-control.active')||generation!=fs.readfile('/tmp/lg6851f-modem-radio-generation')){
+ state('error','采样期间无线配置发生变化，将重新采集');exit(75);
+}
+// The scoped NR callback is usable on its own when optional CA/EN-DC
+// getters fail. It is still published only after the SDK releases cleanly.
+let bler=parsed.bler?.nr?parsed.bler:null;
+if(!bler&&automatic&&parsed.session&&
+    (!parsed.data_registration.ok||index(['QL_NW_RADIO_TECH_NR5G','QL_NW_RADIO_TECH_NSA5G'],parsed.data_registration.radio_tech)>=0)){
+ let callback=radio.parse_bler(result.output);
+ if(callback.nr)bler=callback;
+}
+if(result.code || (!parsed.complete&&!bler)){
  state('error',result.code==75?'模组通道忙，将自动重试':'无线参数读取未完成，保留上次成功数据');exit(1);
 }
-result={...result,parsed,updated:time(),boot_id,scope,radio_epoch};
+if(old?.boot_id!=boot_id||old.radio_epoch!=radio_epoch||old.scope!=scope)old=null;
+let updated=time();
+result={...result,parsed:{...(parsed.complete?parsed:old?.parsed??{}),bler:bler??old?.parsed?.bler},
+ updated:parsed.complete?updated:old?.updated??updated,bler_updated:bler?updated:old?.bler_updated,
+ boot_id,scope,radio_epoch};
 if(!publish('/tmp/lg6851f-modem-radio-details.json',result)){state('error','保存无线参数失败');exit(1);}
-state('complete',parsed.bler?.nr?'无线参数与BLER已更新':'无线参数已更新，BLER暂未返回');
-let child=fs.popen('/usr/bin/lg6851f-dashboard-collect >/dev/null 2>&1 </dev/null &','r');child?.close?.();
+state(bler?'complete':'no_bler',bler?'NR BLER 已更新':'模组暂未返回 NR BLER，将继续采集');

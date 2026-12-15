@@ -278,6 +278,7 @@ function dashboard_state() {
  frame.modem_restart=trim(readfile('/tmp/lg6851f-modem-restart.state')||'');
  frame.boot_confirmation=dashboard.boot_confirmation();
  frame.collector_age=age;frame.collector_stale=age==null||age<0||age>60;
+ frame.radio_details=dashboard.reading('radio-details');
  try {frame.radio_request=json(readfile('/tmp/lg6851f-radio-request.json')||'null');}catch(e){}
  if(frame.radio_request?.boot_id!=boot)frame.radio_request=null;
  return frame;

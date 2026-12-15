@@ -14,7 +14,8 @@
 // 布局取自 MU300（MIT），数据与控制只接 MT6990 既有接口。
 const displayOptions={
  key:'lg6851f.dashboard.mud.display.v1',prefix:'mud-',preserveClass:true,
- prefillRadio:'rat bars op rsrp metric-chips cellline radio-metrics'.split(' '),
+ prefillRadio:'rat bars op rsrp metric-chips cellline radio-metrics bw qci ambr reg roaming bler'.split(' '),
+ radioRetainMs:15*60*1000,
  ids:{freqs:'mud-cpu-freq'},
  legacy:'rat bars op rsrp metric-chips cellline radio-metrics lteanchor bw qci ambr reg ip apn sess dns lanip leases wleases carr plmn host uptime temps cpu cpu-bar ram ram-bar ram-sub disk disk-bar model fwos modem fwmodel fw wenc whid wcountry wcl clist imei imsi iccid'.split(' '),
  missing:(id,value)=>/^(?:未获取|未取得状态|正在注册|正在更新|正在读取无线客户端…|小区数据更新中)(?: \/ 未获取)?$/.test(value)
@@ -29,6 +30,15 @@ function rateBetween(previous,current){
  return current&&previous&&current.at-previous.at<=10?C.delta(previous,current):null;
 }
 const bootstrap=rpc.declare({object:'fiberhomedash',method:'bootstrap',nobatch:true,expect:{'':{}}});
+function activeNrPcc(cell,report){
+ const nr=cell?.nr;
+ if(!nr?.serving)return null;
+ const matches=row=>row?.rat==='nr'&&row.arfcn===nr.arfcn&&row.pci===nr.pci;
+ const native=cell.ca?.valid&&cell.ca.age>=0&&cell.ca.age<=60
+  ?cell.ca.carriers?.find(r=>r.role==='pcc'&&matches(r)):null;
+ const sampled=!report?.stale?report?.parsed?.carriers?.find(r=>r.type==='NR PCC'&&matches(r)):null;
+ return {dl_mcs:native?.dl_mcs??sampled?.dl_mcs,ul_mcs:native?.ul_mcs??sampled?.ul_mcs};
+}
 function mobileSample(net,bootId){
  if(!net?.up||!net.interface||!bootId||![net.sample_ts,net.rx,net.tx].every(Number.isFinite))return null;
  return {device:net.interface,boot_id:bootId,at:net.sample_ts,rx:net.rx,tx:net.tx};
@@ -43,7 +53,7 @@ const bandLabel=row=>(row.rat==='nr'?'NR n':'LTE B')+(row.band??'--');
 const action=rpc.declare({object:'luci.modem5g',method:'dashboard_action',params:['operation'],nobatch:true,expect:{'':{}}});
 return view.extend({
  async load(){
-  if(displayStore.hasStoredDisplay(displayOptions,'rsrp'))return {};
+  if(displayStore.hasStoredDisplay(displayOptions,'rsrp')||displayStore.hasStoredDisplay(displayOptions,'cpu'))return {};
   return {stock:await bootstrap().catch(()=>null)};
  },
 
@@ -229,10 +239,17 @@ return view.extend({
   this.wire();this.paintTraffic();
   this.refreshTask=()=>this.refresh();this.sampleTask=()=>this.sample();this.fanTask=()=>this.refreshFan();this.trafficTask=()=>this.refreshTraffic();
   this.onPageHide=()=>this.display?.flush();window.addEventListener('pagehide',this.onPageHide);
+  this.resume=()=>{
+   if(document.hidden||this.disposed)return;
+   if(this.display.items.rsrp)this.display.pending.rsrp=true;
+   this.sample(true);this.refresh(true);this.refreshFan();
+  };
   this.onVisibility=()=>{
    if(document.hidden)this.display.flush();
-   else {this.sample();this.refresh(true);this.refreshFan();}
+   else this.resume();
   };
+  this.onPageShow=ev=>{if(ev.persisted)this.resume();};
+  window.addEventListener('pageshow',this.onPageShow);
   document.addEventListener('visibilitychange',this.onVisibility);
   this.startTimer=setTimeout(()=>{
    if(this.disposed)return;
@@ -247,6 +264,7 @@ return view.extend({
   this.unsubscribeWireless?.();this.detachThemes?.forEach(detach=>detach());
   this.display?.destroy();window.removeEventListener('pagehide',this.onPageHide);
   document.removeEventListener('visibilitychange',this.onVisibility);
+  window.removeEventListener('pageshow',this.onPageShow);
   poll.remove(this.refreshTask);poll.remove(this.sampleTask);poll.remove(this.fanTask);poll.remove(this.trafficTask);
  },
  paintFan(data){if(data?.available)this.set('fan-name',F.update(this.fanVisual,data).name);},
@@ -301,8 +319,8 @@ return view.extend({
   }catch(error){this.nextDetails=Date.now()+2000;}
   finally{this.busy=false;}
  },
- async sample(){
-  if(this.sampling||this.disposed||document.hidden||Date.now()<this.nextSnapshot)return;
+ async sample(force=false){
+  if(this.sampling||this.disposed||document.hidden||(!force&&Date.now()<this.nextSnapshot))return;
   this.sampling=true;
   try{
    const stock=await bootstrap();
@@ -386,7 +404,8 @@ return view.extend({
  paintCell(data){
   const cell=this.stock?.cell, current=stockCells.current(cell);
   const serving=current.find(r=>r.serving), sig=cell?.sig||{};
-  const radio=data.radio_details?.parsed, carriers=radio?.carriers||[];
+  const report=cell?.radio_epoch&&data.radio_details?.radio_epoch===cell.radio_epoch?data.radio_details:null;
+  const radio=report?.parsed, carriers=radio?.carriers||[];
   const hasNR=!!cell?.nr?.band&&(cell.nr.serving||current.some(r=>r.rat==='nr'));
   const rows=carriers.filter(r=>hasNR||(r.rat!=='nr'&&r.type!=='NR PCC'));
   if(hasNR&&!rows.some(r=>r.type==='NR PCC'))rows.unshift({type:'NR PCC'});
@@ -408,22 +427,26 @@ return view.extend({
   });
   this.paintField('metric-chips',sig.rsrp,()=>this.q('metric-chips').replaceChildren(
    ...[['',label],['RSRQ',sig.rsrq],['SINR',sig.sinr]].map(([k,v])=>E('span',{'class':'mud-tag'},k+' '+text(v)))));
-  const metrics=rows.some(r=>r.dl_mcs!=null||r.ul_mcs!=null)||cell?.nr?.dl_mcs!=null||cell?.nr?.ul_mcs!=null;
+  const pcc=activeNrPcc(cell,report);
+  const measuredMcs=(direction)=>pcc?.[direction+'_mcs']??cell?.nr?.[direction+'_mcs'];
+  const metrics=rows.some(r=>r.dl_mcs!=null||r.ul_mcs!=null)||measuredMcs('dl')!=null||measuredMcs('ul')!=null;
   this.paintField('radio-metrics',metrics?'metrics':null,()=>{
    this.q('radio-metrics').replaceChildren(...(rows.length?rows:[{}]).flatMap(r=>{
-   const pcc=r.type==='NR PCC', metric=pcc?cell.nr:r;
-   const modulation=pcc?nrModulation(metric?.dl_mcs)+' / '+nrModulation(metric?.ul_mcs):
+   const primary=r.type==='NR PCC';
+   const dl=primary?measuredMcs('dl'):r.dl_mcs,ul=primary?measuredMcs('ul'):r.ul_mcs;
+   const modulation=primary?nrModulation(dl)+' / '+nrModulation(ul):
     this.pair(r.dl_modulation_code,r.ul_modulation_code)+(r.type?'（原始编码）':'');
-   return [['调制方式 下/上',modulation],['MCS 下/上',this.pair(metric?.dl_mcs,metric?.ul_mcs)]].map(([key,val])=>
-    E('div',{'class':'mud-r'},[E('span',{'class':'mud-k'},(r.type?r.type+' ':'')+key),E('span',{'class':'mud-v'},val)]));
+   return [['调制方式 下/上',modulation],['MCS 下/上',this.pair(dl,ul)]].map(([key,val])=>
+    E('div',{'class':'mud-r'},[E('span',{'class':'mud-k'},(r.type?r.type+' ':'')+key),
+     E('span',{'class':'mud-v',title:primary&&key==='调制方式 下/上'?'按所显示的 MCS 推算':null},val)]));
    }));
   });
   const nrRegistered=cell?.health?.registered&&(hasNR||[11,13,18,19].includes(act));
-  const report=data.radio_details;
-  const bler=nrRegistered&&cell?.radio_epoch&&report?.radio_epoch===cell.radio_epoch&&!report.stale
-   ?radio?.bler?.nr:null;
-  this.q('bler-row').hidden=!nrRegistered;
-  this.set('bler',this.pair(bler?.dl_raw,bler?.ul_raw));
+  const blerFresh=report?.bler_age==null?!report?.stale:report.bler_age>=0&&report.bler_age<=180;
+  const bler=nrRegistered&&blerFresh?radio?.bler?.nr:null;
+  this.q('bler-row').hidden=!nrRegistered&&!this.display.items.bler;
+  this.set('bler',bler?this.pair(bler.dl_raw,bler.ul_raw):null);
+  if(!nrRegistered&&this.display.clear.cell)this.q('bler-row').hidden=true;
   const qos=cell?.qos;
   this.set('qci',qos?.qci??'--');
   this.q('qci').title=qos?.cid!=null?'CID '+qos.cid+' · '+(qos.apn||''):'当前数据承载没有返回可确认的 QoS 等级';
@@ -448,7 +471,8 @@ return view.extend({
   this.set('uptime',uptime==null?null:'已运行 '+C.elapsed(uptime));
   this.paintField('dot',wanUp,()=>this.q('dot').classList.toggle('on',!!wanUp));
   this.paintCell(this.data);
-  const radio=data.radio_details?.parsed,carriers=radio?.carriers||[];
+  const report=cell?.radio_epoch&&data.radio_details?.radio_epoch===cell.radio_epoch?data.radio_details:null;
+  const radio=report?.parsed,carriers=radio?.carriers||[];
   const primary=carriers.find(x=>x.type==='NR PCC')||carriers[0];
   const width=cell?.ca?.dl_total_mhz??cell?.nr?.bw_mhz;
   const servingRat=cell?.nr?.serving?'nr':cell?.lte?.serving?'lte':null;

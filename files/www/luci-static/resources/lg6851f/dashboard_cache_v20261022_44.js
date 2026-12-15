@@ -6,7 +6,7 @@
 var KEY='lg6851f.dashboard.display.v1', LIMIT=262144, RADIO_MAX_AGE=45000;
 var groups={
  signal:'rat bars op rsrp metric-chips',
- cell:'cellline radio-metrics lteanchor bw ca qci ambr reg roaming',
+ cell:'cellline radio-metrics lteanchor bw ca qci ambr reg roaming bler',
  traffic:'dl ul spark-dl spark-ul',
  network:'ip apn sess dns lanip leases wleases carr plmn',
  system:'host uptime dot temps cpu cpu-bar ram ram-bar ram-sub disk disk-bar freqs ppe connections batt batt-l batt-kpi model fwos modem fwmodel fw slot fan-name',
@@ -67,7 +67,7 @@ function Cache(root,options){
   }
   Object.keys(saved.items||{}).forEach(function(id){
    var r=saved.items[id],radioValid=!isRadio(id)||(this.scope.radioEpoch&&
-    (this.options.prefillRadio?.includes(id)||Date.now()-r?.at<=RADIO_MAX_AGE));
+    Date.now()-r?.at<=(this.options.prefillRadio?.includes(id)?this.options.radioRetainMs??Infinity:RADIO_MAX_AGE));
    if(groupOf[id]&&r&&Number.isFinite(r.at)&&r.at>0&&r.at<=Date.now()+60000&&r.tree&&radioValid)this.items[id]=r;
   },this);
  }
@@ -89,28 +89,29 @@ Cache.prototype.restore=function(id){
  }
  if(tree.className&&!this.options.preserveClass)e.className=tree.className;
  if(id==='plug-power')e.hidden=false;
+ if(id==='bler'&&this.options.prefix==='mud-'&&this.node('bler-row'))this.node('bler-row').hidden=false;
  styles.forEach(function(k){e.style.setProperty(k,tree.style.getPropertyValue(k));});
  delete e._fhdHtml;
 };
 Cache.prototype.allowed=function(id,value){
  if(!groupOf[id])return true;
- if(this.holdSignal&&isRadio(id))return false;
- if(this.clear[groupOf[id]]){this.missing[id]=false;return true;}
+ if(this.holdSignal&&(groupOf[id]==='signal'||(!this.options.radioRetainMs&&isRadio(id))))return false;
  var plain=value==null?'':String(value).replace(/<[^>]*>/g,'').trim();
  var missing=!plain||/^--(?:\s*\/\s*--)*$/.test(plain)||!!this.options.missing?.(id,plain);
  if(id==='cellline'&&!this.cell?.nr?.band&&!this.cell?.lte?.band)missing=true;
  if(id==='temps'&&this.info&&!['cpu','modem','wifi'].some(function(k){return this.info.temps?.[k]!=null&&Number.isFinite(Number(this.info.temps[k]));},this))missing=true;
- if(id==='radio-metrics'&&!['nr','lte'].some(function(k){return this.cell?.[k]?.dl_mcs!=null||this.cell?.[k]?.ul_mcs!=null;},this))missing=true;
+ if(id==='radio-metrics'&&!this.options.radioRetainMs&&!['nr','lte'].some(function(k){return this.cell?.[k]?.dl_mcs!=null||this.cell?.[k]?.ul_mcs!=null;},this))missing=true;
  if(id==='metric-chips'&&!this.cell?.health?.signal_valid)missing=true;
  if(['lanip','leases','wleases'].includes(id)&&this.info&&!this.info.lan)missing=true;
  if(['ip','dns','apn','sess'].includes(id)&&this.info&&!this.info.wan)missing=true;
  if(id==='modem'&&this.info&&!this.info.modem)missing=true;
  this.missing[id]=missing;
+ if(this.clear[groupOf[id]])return true;
  if(missing&&this.items[id]){this.pending[id]=true;return false;}
  return true;
 };
 Cache.prototype.remember=function(id){
- if(!groupOf[id]||this.missing[id]||(this.holdSignal&&isRadio(id)))return;
+ if(!groupOf[id]||this.missing[id])return;
  var el=this.node(id);if(!el)return;
  var at=this.stamps[groupOf[id]]||Date.now(),tree=serial(el,{n:1200});if(!tree)return;
  // SIM identifiers remain masked on disk even while the user reveals them.
@@ -126,7 +127,7 @@ Cache.prototype.forget=function(id){
 };
 Cache.prototype.radioExpired=function(){
  var signal=this.items.rsrp||this.items.rat;
- return !!signal&&Date.now()>=this.prefillUntil&&Date.now()-signal.at>RADIO_MAX_AGE;
+ return !!signal&&Date.now()>=this.prefillUntil&&Date.now()-signal.at>(this.options.radioRetainMs??RADIO_MAX_AGE);
 };
 Cache.prototype.context=function(cell,info){
  var now=Date.now();this.cell=cell||null;this.info=info||null;this.clear={};
@@ -134,7 +135,7 @@ Cache.prototype.context=function(cell,info){
   var confirmed=cell.cfun===0||['radio_off','not_registered','radio_switching'].includes(cell.error);
   var epoch=cell.radio_epoch,act=cell.reg?.act;
   var rat=cell.health?.registered?(act===7?'lte':[11,13,18,19].includes(act)?'nr':null):null;
-  if(epoch){if(this.scope.radioEpoch!==epoch)confirmed=true;this.scope.radioEpoch=epoch;}
+  if(epoch){if(this.scope.radioEpoch&&this.scope.radioEpoch!==epoch)confirmed=true;this.scope.radioEpoch=epoch;}
   if(rat){if(this.scope.radioRat&&this.scope.radioRat!==rat)confirmed=true;this.scope.radioRat=rat;}
   if(!cell.health?.signal_valid&&this.radioExpired())confirmed=true;
   var sim=cell.ident?.iccid,device=cell.ident?.imei;
@@ -145,7 +146,7 @@ Cache.prototype.context=function(cell,info){
   // An ordinary current sample may come through the shared backend cache.
   // Only restored/retained/delayed fallback is labelled, never every RPC.
   this.signalFallback=!confirmed&&!!(cell.display_only||cell.health?.retained||cell.health?.delayed||cell.health?.stale||!cell.health?.signal_valid);
-  this.holdSignal=this.browserSignal&&this.signalFallback;
+  this.holdSignal=!!(this.options.radioRetainMs?this.items.rsrp:this.browserSignal)&&this.signalFallback;
   if(confirmed||!this.signalFallback){this.browserSignal=false;this.prefillUntil=0;}
   var age=cell.health?.age;
   this.stamps.signal=Number.isFinite(age)&&age>=0?now-age*1000:now;
@@ -173,11 +174,14 @@ Cache.prototype.note=function(ids,label){
 Cache.prototype.paintNotes=function(){
  clearTimeout(this.ageTimer);this.ageTimer=null;
  var el=this.node('live-state'),numeric=/-?\d+(?:\.\d+)?/.test(this.node('rsrp')?.textContent||'');
- var fallback=this.signalFallback||this.pending.rsrp||this.pending['metric-chips'];
+ var fallback=this.signalFallback||this.pending.rsrp||this.pending['metric-chips']||
+  (this.options.radioRetainMs&&Object.keys(this.pending).some(id=>isRadio(id)&&this.pending[id]));
  // Age remains internal; one updating label covers either fallback source.
  var text=numeric&&fallback?'更新中':'';
  var label=this.node('live-text');if(label)label.textContent=text;
- if(el){el.hidden=!text;el.setAttribute('aria-busy',text?'true':'false');}
+ if(el){el.hidden=!text;el.setAttribute('aria-busy',text?'true':'false');
+  if(this.options.radioRetainMs)el.title=text?this.note('rsrp','上次有效信号'):'';
+ }
  // The text is now constant while pending; the existing snapshot lane
  // updates it. CSS animates the dots without a one-second JS age timer.
 };

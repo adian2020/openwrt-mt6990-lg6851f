@@ -1,25 +1,17 @@
 #!/usr/bin/ucode
 
 import * as fs from 'fs';
-import * as ubus from 'ubus';
+import * as pwmfan from 'lg6851f.pwmfan';
 import * as uci from 'uci';
 
 const FAN_LEVELS = { fan_quiet: 115, fan_standard: 180, fan_strong: 220 };
 
 function fan(action) {
-	const bus = ubus.connect(null, 3);
-	if (!bus) return false;
-	if (action == 'fan_auto')
-		return bus.call('luci.pwmfan', 'restore_auto', {})?.success === true;
-
-	let pwm = FAN_LEVELS[action];
-	if (action == 'fan_cycle') {
-		const levels = values(FAN_LEVELS);
-		const state = bus.call('luci.pwmfan', 'get_status', {});
-		if (!state?.available) return false;
-		pwm = levels[(index(levels, state.manual_pwm) + 1) % length(levels)];
-	}
-	return bus.call('luci.pwmfan', 'set_pwm', { value: pwm })?.success === true;
+	const result = action == 'fan_auto' ? pwmfan.restore_auto() :
+		action == 'fan_cycle' ? pwmfan.cycle_pwm() : pwmfan.set_pwm(FAN_LEVELS[action]);
+	if (!result.success)
+		warn('WPS fan: ' + result.error + '\n');
+	return result.success;
 }
 
 function openclash_service(enable) {

@@ -16,7 +16,7 @@ config_get poll_seconds main poll_seconds 5
 config_get registration_interval main registration_interval 20
 config_get radio_interval main radio_interval 60
 config_get identity_interval main identity_interval 3600
-config_get detail_interval main detail_interval 300
+config_get detail_interval main detail_interval 60
 
 normalize_interval() {
  local value="$1" fallback="$2" minimum="$3" maximum="$4"
@@ -34,7 +34,7 @@ poll_seconds=$(normalize_interval "$poll_seconds" 5 5 60)
 registration_interval=$(normalize_interval "$registration_interval" 20 20 300)
 radio_interval=$(normalize_interval "$radio_interval" 60 60 600)
 identity_interval=$(normalize_interval "$identity_interval" 3600 300 86400)
-detail_interval=$(normalize_interval "$detail_interval" 300 30 1800)
+detail_interval=$(normalize_interval "$detail_interval" 60 30 1800)
 
 clean_value() {
 	printf '%s' "$1" | tr '\r\n' '  ' | sed 's/[[:space:]][[:space:]]*/ /g; s/^ //; s/ $//'

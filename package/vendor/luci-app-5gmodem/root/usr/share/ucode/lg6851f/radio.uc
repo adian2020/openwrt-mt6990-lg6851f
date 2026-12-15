@@ -119,7 +119,7 @@ export function parse(output) {
 		if (registration.radio_tech == 'QL_NW_RADIO_TECH_NR5G') mode = 'SA';
 		else if (registration.radio_tech == 'QL_NW_RADIO_TECH_NSA5G') mode = 'NSA';
 	}
-	return { complete, sections: success, bands, carriers: rows, data_registration: registration,
+	return { complete, session, sections: success, bands, carriers: rows, data_registration: registration,
 		bler: mode && bands.nr.band ? parse_bler(raw) : {nr:null,unit:'vendor_raw'},
 		ambr: { network: { dl: ambr(fields.net_ambr_dl), ul: ambr(fields.net_ambr_ul) },
 			ims: { dl: ambr(fields.ims_ambr_dl), ul: ambr(fields.ims_ambr_ul) } },
