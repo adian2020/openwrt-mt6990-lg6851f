@@ -4,6 +4,16 @@
 
 <!-- firmware-history -->
 
+<!-- release:stock-accel-port-v2.3.5 -->
+## v2.3.5 · cloud-build-stock-accel-port 正式版（构建 49537504399）
+
+发布时间 2026-12-15 16:45:31 UTC · [Release](https://github.com/adian2020/openwrt-mt6990-lg6851f/releases/tag/stock-accel-port-v2.3.5) · [源码 0895a68](https://github.com/adian2020/openwrt-mt6990-lg6851f/commit/0895a68d06f0e3bf620a673ae603839b3c564535)
+
+- 短信发送遇到操作锁短暂占用时有限重试，转发复用当前 SIM 的新收件快照，保留定期扫描和去重保护。
+- WPS 风扇快捷键和系统风扇页面共用控制逻辑。
+- 看板恢复最近一次有效读数并在后台刷新，NR BLER 采样单独保存，NR MCS 优先读取匹配服务小区的厂商数据。
+- 实验固件编译改为手动触发。
+
 <!-- release:stock-accel-port-v2.3.4 -->
 ## v2.3.4 · cloud-build-stock-accel-port 正式版（构建 48234402932）
 
