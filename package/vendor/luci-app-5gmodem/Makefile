@@ -7,7 +7,7 @@ LUCI_PKGARCH:=all
 LUCI_MINIFY_JS:=0
 # Keep the donor stylesheet byte-identical for the firmware image check.
 LUCI_MINIFY_CSS:=0
-PKG_RELEASE:=42
+PKG_RELEASE:=43
 PKG_BUILD_DEPENDS:=ucode/host
 
 MODEM_RPC:=usr/share/rpcd/ucode/luci.modem5g

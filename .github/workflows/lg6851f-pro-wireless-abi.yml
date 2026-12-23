@@ -363,6 +363,9 @@ jobs:
             unsquashfs -cat "$rootfs" "$path" |
               cmp - "package/vendor/luci-app-5gmodem/htdocs/${path#www/}"
           done
+          path=www/luci-static/resources/modem5g/dashboard_diagnostics.js
+          unsquashfs -cat "$rootfs" "$path" |
+            cmp - "package/vendor/luci-app-5gmodem/htdocs/${path#www/}"
           unsquashfs -cat "$rootfs" www/luci-static/resources/view/modem5g/sms_v1.css |
             cmp - package/vendor/luci-app-5gmodem/htdocs/luci-static/resources/view/modem5g/sms_v1.css
           for path in usr/share/luci/menu.d/luci-app-pwmfan.json usr/sbin/lg6851f-fan-control \

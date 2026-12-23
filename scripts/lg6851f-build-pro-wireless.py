@@ -94,7 +94,7 @@ CLOUD_UI_RUNTIME = (
 ) + tuple(f"usr/share/ucode/lg6851f/{name}.uc" for name in (
     "dashboard", "dashboard-collect", "forward", "radio", "sms", "sms-store", "traffic-core", "net-counters", "cellular-engine", "cellular-core",
 )) + tuple(f"www/luci-static/resources/{path}.js" for path in (
-    "modem5g/cellular_v3", "modem5g/cpe_v3", "modem5g/mu_v1", "modem5g/sms_mu_v1",
+    "modem5g/cellular_v3", "modem5g/cpe_v3", "modem5g/mu_v1", "modem5g/sms_mu_v1", "modem5g/dashboard_diagnostics",
     "view/modem5g/dashboard_v5", "view/modem5g/traffic_v2", "view/modem5g/forward_v2", "view/modem5g/sms_v20261015_3", "view/modem5g/sms_v3",
     "pwmfan/visual_v1", "view/pwmfan/panel_v8", "view/pwmfan/control_v6",
     "view/pwmfan/control_ui_v20261026_71",

@@ -4,7 +4,7 @@ const {chromium}=require('playwright');
 const root=path.resolve(__dirname,'../..');
 const assets=path.join(root,'package/vendor/luci-app-5gmodem/htdocs/luci-static/resources');
 const files={};
-for(const name of ['modem5g/cellular_v3','modem5g/cpe_v3','modem5g/mu_v1','view/modem5g/dashboard_v5'])
+for(const name of ['modem5g/cellular_v3','modem5g/cpe_v3','modem5g/mu_v1','modem5g/dashboard_diagnostics','view/modem5g/dashboard_v5'])
  files[name]=fs.readFileSync(path.join(assets,name+'.js'),'utf8');
 files.fan=fs.readFileSync(path.join(root,'package/vendor/luci-app-pwmfan/htdocs/luci-static/resources/pwmfan/visual_v1.js'),'utf8');
 files.stockCells=fs.readFileSync(path.join(root,'files/www/luci-static/resources/lg6851f/cells_v20261021_27.js'),'utf8');
@@ -47,8 +47,9 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
     const stockTheme=new Function('baseclass',files.stockTheme)(baseclass);
     window.sharedWireless=new Function('baseclass','rpc',files.sharedWireless)(baseclass,rpc);
     const displayStore=new Function('baseclass',files.displayStore)(baseclass);
-    window.vm=new Function('view','poll','rpc','ui','C','M','F','stockCells','stockDashboard','stockTheme','sharedWireless','displayStore',files['view/modem5g/dashboard_v5'])(
-     {extend:x=>x},{add:()=>{},remove:()=>{}},rpc,ui,C,M,F,stockCells,stockDashboard,stockTheme,sharedWireless,displayStore);
+    const diagnostics=new Function('baseclass',files['modem5g/dashboard_diagnostics'])(baseclass);
+    window.vm=new Function('view','poll','rpc','ui','C','M','F','stockCells','stockDashboard','stockTheme','sharedWireless','displayStore','diagnostics',files['view/modem5g/dashboard_v5'])(
+     {extend:x=>x},{add:()=>{},remove:()=>{}},rpc,ui,C,M,F,stockCells,stockDashboard,stockTheme,sharedWireless,displayStore,diagnostics);
     window.originalRows=cell=>{const body=document.createElement('tbody');body.innerHTML=stockCells.current(cell).map(row=>{
      const markup=stockDashboard.neighborRows({neigh:[{...row,serving:true}]});
      return row.serving?markup:markup.replace(' ★','');
@@ -270,6 +271,58 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
     vm.unload();
    });
    assert((await page.locator('#mud-cpu-freq').textContent()).includes('1300 MHz'));
+   if(width===360&&!dark){
+    await page.evaluate(async()=>{
+     window.stock=structuredClone(fullStock);
+     stock.status.info.fw='OpenWrt SNAPSHOT r0-0895a68';
+     stock.cell.ca.carriers[0].ul_mcs=0;
+     stock.cell.ident={imei:'test-private-imei',imsi:'test-private-imsi',iccid:'test-private-iccid'};
+     window.logDetails={...data,radio_details:{radio_epoch:stock.cell.radio_epoch,bler_age:1,stale:false,
+      parsed:{bler:{nr:{dl_raw:0,ul_raw:0}}},output:'test-secret-raw-modem-output'},
+      network:{apn:'test-private-apn'},radio_request:{status:'complete',updated:Date.now()/1000}};
+     window.logStock=structuredClone(stock);
+     document.querySelector('main').replaceChildren(vm.render(await vm.load()));
+     vm.details=logDetails;
+     await vm.sample(true);
+    });
+    assert.equal(await page.locator('#mud-bler').textContent(),'0 / 0');
+    assert(await page.getByRole('button',{name:'下载日志',exact:true}).isDisabled());
+    await page.getByRole('button',{name:'开启自动抓取',exact:true}).click();
+    assert(await page.getByRole('button',{name:'下载日志',exact:true}).isDisabled(),'zero and valid readings do not create missing events');
+    await page.evaluate(async()=>{
+     stock.cell={radio_epoch:'new-radio-epoch',reg:{act:11,stat:1},health:{registered:true,alive:true,signal_valid:false,
+      age:46,reason:'stale_signal'},error:'stale_signal',sig:{},current_cells:[],
+      measurement:{state:'scope_changed',age:null,attempt_age:null}};
+     await vm.sample(true);
+     await vm.sample(true);
+    });
+    assert.equal(await page.locator('#mud-rsrp').textContent(),'未获取');
+    assert.equal(await cellRows.textContent(),'暂无服务小区测量数据');
+    await page.evaluate(async()=>{window.stock=logStock;await vm.sample(true);});
+    await page.getByRole('button',{name:'停止自动抓取',exact:true}).click();
+    await page.evaluate(async()=>{
+     vm.unload();document.querySelector('main').replaceChildren(vm.render(await vm.load()));
+    });
+    assert.equal(await page.getByRole('button',{name:'开启自动抓取',exact:true}).getAttribute('aria-pressed'),'false');
+    const downloadPromise=page.waitForEvent('download');
+    await page.getByRole('button',{name:'下载日志',exact:true}).click();
+    const download=await downloadPromise;
+    assert.match(download.suggestedFilename(),/^LG6851F-状态看板-.*\.json$/);
+    const logText=fs.readFileSync(await download.path(),'utf8'),log=JSON.parse(logText);
+    assert.deepEqual(log.events.map(e=>e.type),['missing','recovered']);
+    const outage=log.events[0];
+    assert.equal(outage.before.inputs.signal.rsrp,-93);
+    assert.equal(outage.sample.missing.rsrp.reason,'信号样本已过期');
+    assert.equal(outage.sample.radio.measurement.state,'scope_changed');
+    assert.equal(outage.sample.display_cache.clear_reason,'radio_epoch_changed');
+    assert.deepEqual(outage.sample.missing.nr_bler.directions,['dl','ul']);
+    assert.deepEqual(Object.keys(outage.sample.missing).sort(),[
+     'ambr','bandwidth','current_cells','nr_bler','nr_mcs','nr_modulation','qci','rsrp','rsrq','sinr'
+    ]);
+    for(const value of ['test-private','test-secret','192.0.2.20','first-boot','new-radio-epoch'])
+     assert(!logText.includes(value),`export leaked ${value}`);
+    await page.evaluate(()=>vm.unload());
+   }
    assert.deepEqual(errors,[]);await page.close();
   }
   console.log('PASS dashboard v5: A/B slots, fan, CPU frequency, NR modulation and QCI, cold and warm first paint, shared Wi-Fi clients and DHCP leases, LTE transition, phone/desktop');

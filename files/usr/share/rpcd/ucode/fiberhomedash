@@ -1422,14 +1422,24 @@ function prefill_health(health, cached, scope, now) {
 function build_cell(display_only) {
 	const state = readkv(STATE);
 	let context=cell_context(state), cache=loadcache(), scope=context.scope;
+	let cell_now=time(), measurement={ state:cache?'scope_changed':'not_sampled', age:null, attempt_age:null };
+	if(cache){
+		let stamp=intval(cache.ecell_ts), attempt=intval(cache.ecell_attempt_ts);
+		measurement.age=stamp==null?null:cell_now-stamp;
+		measurement.attempt_age=attempt==null?null:cell_now-attempt;
+		if(cache.radio_context==scope)
+			measurement.state=stamp==null?'not_sampled':!recent_cell(stamp,cell_now)?'expired':'empty';
+	}
 	if(cache?.radio_context!=scope)cache=null;
-	let cell_now=time(), cells = type(cache?.ecell) == 'array' && recent_cell(cache.ecell_ts,cell_now) ?
+	let cells = type(cache?.ecell) == 'array' && recent_cell(cache.ecell_ts,cell_now) ?
 		filter(cache.ecell,row => recent_cell(row.sample_ts??cache.ecell_ts,cell_now)) : [];
+	if(length(cells))measurement.state=cache.ecell_attempt_ts>cache.ecell_ts?'retained':'available';
 	let serving = cells ? cells[0] : null;
 	let health = modem_health(state,context.fast??{},serving,intval(cache?.ecell_ts));
     if(display_only){health=prefill_health(health,context.fast,radio_cache_scope(state),time());if(!health)return null;}
 	let lte_only=lte_only_mode()||health.family=='lte';
 	if(lte_only&&serving?.rat=='nr'){
+		measurement.state='rat_mismatch';
 		cache=null;cells=null;serving=null;
 	}
 	let phy = cache?.phy ?? {};
@@ -1550,6 +1560,7 @@ function build_cell(display_only) {
 		qos: qos,
 		carriers: ca.carriers,
 		ca: ca,
+		measurement: measurement,
 		neigh: neigh,
         current_cells: current_cells(ca,neigh,nr,lte,health,lte_only),
 		ident: {

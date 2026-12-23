@@ -5,6 +5,7 @@
 'require ui';
 'require modem5g.cpe_v3 as C';
 'require modem5g.mu_v1 as M';
+'require modem5g.dashboard_diagnostics as diagnostics';
 'require pwmfan.visual_v1 as F';
 'require lg6851f.cells_v20261021_27 as stockCells';
 'require fiberhome.common_v20261016_3 as stockDashboard';
@@ -223,19 +224,33 @@ return view.extend({
     </div>
   </div>
 </div>
+<div class="mud-sec">
+  <h3>诊断日志</h3>
+  <div class="mud-ctl" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr))">
+    <button type="button" class="mud-btn" id="mud-log-toggle" aria-pressed="false">开启自动抓取</button>
+    <button type="button" class="mud-btn" id="mud-log-download" disabled>下载日志</button>
+  </div>
+  <div class="mud-note" id="mud-log-status" role="status"></div>
+</div>
 
 </div><!-- /mud-body -->`;
   this.previous=null;this.history={rx:[],tx:[]};this.disposed=false;this.identShown=false;this.identity=null;
-  this.details=data;this.traffic=null;this.stock=null;this.nextDetails=0;this.nextSnapshot=0;this.snapshotFailures=0;
+  this.details=data;this.traffic=null;this.stock=null;this.rawCell=null;this.nextDetails=0;this.nextSnapshot=0;this.snapshotFailures=0;
   this.cellTable=this.root.querySelector('#fhd-neigh');
   this.detachThemes=[...this.root.querySelectorAll('.fhd-dashboard')].map(node=>stockTheme.attach(node));
   this.root.querySelector('.mud-hero-meta').append(E('span',{'class':'mud-chip',title:'单 SIM，使用 modem5g 数据接口'},'当前 SIM'));
   this.fanVisual=F.create();this.q('fan-visual').append(this.fanVisual);
   this.display=displayStore.create(this.root,displayOptions);
+  this.diagnostics=diagnostics.create(this.root);
+  this.diagnostics.toggle.onclick=()=>{
+   this.diagnostics.toggleCapture();
+   this.recordDiagnostics('manual');
+  };
   if(fan?.available)this.paintFan(fan);
   this.unsubscribeWireless=sharedWireless.subscribe(frame=>this.paintClients(frame));
-  if(stock?.status)this.paintSnapshot(stock);
+  if(stock?.status){this.diagnostics.request('snapshot','ok');this.paintSnapshot(stock);}
   else {this.paint(data);this.paintClients(sharedWireless.cached());}
+  this.recordDiagnostics('initial');
   this.wire();this.paintTraffic();
   this.refreshTask=()=>this.refresh();this.sampleTask=()=>this.sample();this.fanTask=()=>this.refreshFan();this.trafficTask=()=>this.refreshTraffic();
   this.onPageHide=()=>this.display?.flush();window.addEventListener('pagehide',this.onPageHide);
@@ -309,24 +324,42 @@ return view.extend({
   this.paintField(id,value,()=>{if(el.textContent!==shown)el.textContent=shown;});
  },
  pair(a,b,unit=''){return text(a)+(a==null?'':unit)+' / '+text(b)+(b==null?'':unit);},
+ recordDiagnostics(trigger){
+  if(!this.diagnostics.enabled||this.disposed)return;
+  const cell=this.stock?.cell, info=this.stock?.status?.info, report=this.details?.radio_details;
+  this.diagnostics.observe({trigger,rawCell:this.rawCell,cell,report,request:this.details?.radio_request,
+   display:this.display,current:stockCells.current(cell),pcc:activeNrPcc(cell,report?.radio_epoch===cell?.radio_epoch?report:null),
+   wan:info?.wan,firmware:info?.fw,refreshing:this.stock?.refreshing});
+ },
  async refresh(force=false){
   if(this.busy||this.disposed||document.hidden||(!force&&Date.now()<this.nextDetails))return;
   this.busy=true;
+  let outcome='request_failed';
   try{
    const data=await C.dashboard();
-   if(!this.disposed&&(!data.boot_id||!this.stock?.boot_id||data.boot_id===this.stock.boot_id)){this.details=data;this.paint(data);}
+   if(this.disposed)return;
+   if(!data||typeof data!=='object'){outcome='invalid_reply';return;}
+   outcome='boot_mismatch';
+   if(!data.boot_id||!this.stock?.boot_id||data.boot_id===this.stock.boot_id){
+    outcome='render_failed';this.details=data;this.paint(data);outcome='ok';
+   }
    this.nextDetails=Date.now()+(data.initializing||data.collector_phase!=='complete'?2000:10000);
   }catch(error){this.nextDetails=Date.now()+2000;}
-  finally{this.busy=false;}
+  finally{
+   this.busy=false;
+   if(!this.disposed){this.diagnostics.request('details',outcome);this.recordDiagnostics('details');}
+  }
  },
  async sample(force=false){
   if(this.sampling||this.disposed||document.hidden||(!force&&Date.now()<this.nextSnapshot))return;
   this.sampling=true;
+  let outcome='request_failed';
   try{
    const stock=await bootstrap();
    if(this.disposed)return;
+   outcome='invalid_reply';
    if(!stock?.status||!stock.cpu||!stock.cell)throw Error('Invalid dashboard snapshot');
-   this.paintSnapshot(stock);
+   outcome='render_failed';this.paintSnapshot(stock);outcome='ok';
    this.snapshotFailures=0;this.nextSnapshot=0;
   }catch(error){
    if(this.disposed)return;
@@ -337,7 +370,10 @@ return view.extend({
     this.display.context(cell,null);this.paintCell(this.data);
    }
    else if(this.display.items.rsrp)this.display.pending.rsrp=true;
-  }finally{this.sampling=false;}
+  }finally{
+   this.sampling=false;
+   if(!this.disposed){this.diagnostics.request('snapshot',outcome);this.recordDiagnostics('snapshot');}
+  }
  },
  paintSnapshot(stock){
   const rebooted=this.stock?.boot_id&&stock.boot_id&&this.stock.boot_id!==stock.boot_id;
@@ -346,6 +382,7 @@ return view.extend({
    for(const id of ['clist','wcl','leases','wleases','dl','ul','spark-dl','spark-ul'])this.display.forget(id);
   }
   const cell=stock.cell;
+  this.rawCell=cell;
   const prefill=!cell?.health?.signal_valid&&stock.prefill_cell?.health?.signal_valid&&
    stock.prefill_cell.radio_epoch===cell?.radio_epoch&&!['radio_off','not_registered','radio_switching'].includes(cell?.error);
   this.stock=prefill?{...stock,cell:stock.prefill_cell}:stock;

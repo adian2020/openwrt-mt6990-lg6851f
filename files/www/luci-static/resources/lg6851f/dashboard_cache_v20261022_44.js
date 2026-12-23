@@ -130,18 +130,20 @@ Cache.prototype.radioExpired=function(){
  return !!signal&&Date.now()>=this.prefillUntil&&Date.now()-signal.at>(this.options.radioRetainMs??RADIO_MAX_AGE);
 };
 Cache.prototype.context=function(cell,info){
- var now=Date.now();this.cell=cell||null;this.info=info||null;this.clear={};
+ var now=Date.now();this.cell=cell||null;this.info=info||null;this.clear={};this.radioClearReason=null;
  if(cell){
-  var confirmed=cell.cfun===0||['radio_off','not_registered','radio_switching'].includes(cell.error);
+  var reason=cell.cfun===0?'radio_off':['radio_off','not_registered','radio_switching'].includes(cell.error)?cell.error:null;
   var epoch=cell.radio_epoch,act=cell.reg?.act;
   var rat=cell.health?.registered?(act===7?'lte':[11,13,18,19].includes(act)?'nr':null):null;
-  if(epoch){if(this.scope.radioEpoch&&this.scope.radioEpoch!==epoch)confirmed=true;this.scope.radioEpoch=epoch;}
-  if(rat){if(this.scope.radioRat&&this.scope.radioRat!==rat)confirmed=true;this.scope.radioRat=rat;}
-  if(!cell.health?.signal_valid&&this.radioExpired())confirmed=true;
+  if(epoch){if(this.scope.radioEpoch&&this.scope.radioEpoch!==epoch)reason=reason||'radio_epoch_changed';this.scope.radioEpoch=epoch;}
+  if(rat){if(this.scope.radioRat&&this.scope.radioRat!==rat)reason=reason||'radio_rat_changed';this.scope.radioRat=rat;}
+  if(!cell.health?.signal_valid&&this.radioExpired())reason=reason||'display_cache_expired';
   var sim=cell.ident?.iccid,device=cell.ident?.imei;
   function fingerprint(s){var h=2166136261;for(var n=0;n<s.length;n++)h=Math.imul(h^s.charCodeAt(n),16777619);return String(h>>>0);}
-  if(sim){var key=fingerprint(String(sim));if(this.scope.sim&&this.scope.sim!==key)confirmed=true;this.scope.sim=key;}
+  if(sim){var key=fingerprint(String(sim));if(this.scope.sim&&this.scope.sim!==key)reason=reason||'sim_changed';this.scope.sim=key;}
   if(device){var key=fingerprint(String(device));if(this.scope.device&&this.scope.device!==key){this.items=Object.create(null);this.pending={};this.browserSignal=false;}this.scope.device=key;}
+  var confirmed=!!reason;
+  this.radioClearReason=reason;
   this.clear.cell=confirmed;this.clear.signal=confirmed;
   // An ordinary current sample may come through the shared backend cache.
   // Only restored/retained/delayed fallback is labelled, never every RPC.
