@@ -288,7 +288,15 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
     assert.equal(await page.locator('#mud-bler').textContent(),'0 / 0');
     assert(await page.getByRole('button',{name:'下载日志',exact:true}).isDisabled());
     await page.getByRole('button',{name:'开启自动抓取',exact:true}).click();
+    assert.equal(await page.getByRole('button',{name:'停止自动抓取',exact:true}).getAttribute('aria-pressed'),'true');
     assert(await page.getByRole('button',{name:'下载日志',exact:true}).isDisabled(),'zero and valid readings do not create missing events');
+    await page.evaluate(async()=>{
+     vm.unload();document.querySelector('main').replaceChildren(vm.render());
+     if(!vm.diagnostics.enabled||vm.diagnostics.events.length)
+      throw Error('Warm render paused capture before receiving the first snapshot');
+     vm.details=logDetails;
+     await vm.sample(true);
+    });
     await page.evaluate(async()=>{
      stock.cell={radio_epoch:'new-radio-epoch',reg:{act:11,stat:1},health:{registered:true,alive:true,signal_valid:false,
       age:46,reason:'stale_signal'},error:'stale_signal',sig:{},current_cells:[],
@@ -296,20 +304,22 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
      await vm.sample(true);
      await vm.sample(true);
     });
+    assert.equal(await page.getByRole('button',{name:'开启自动抓取',exact:true}).getAttribute('aria-pressed'),'false');
+    assert.equal(await page.locator('#mud-log-status').textContent(),'已保存缺值日志 · 已自动暂停');
     assert.equal(await page.locator('#mud-rsrp').textContent(),'未获取');
     assert.equal(await cellRows.textContent(),'暂无服务小区测量数据');
     await page.evaluate(async()=>{window.stock=logStock;await vm.sample(true);});
-    await page.getByRole('button',{name:'停止自动抓取',exact:true}).click();
     await page.evaluate(async()=>{
      vm.unload();document.querySelector('main').replaceChildren(vm.render(await vm.load()));
     });
     assert.equal(await page.getByRole('button',{name:'开启自动抓取',exact:true}).getAttribute('aria-pressed'),'false');
+    assert.equal(await page.locator('#mud-log-status').textContent(),'已保存缺值日志 · 已自动暂停');
     const downloadPromise=page.waitForEvent('download');
     await page.getByRole('button',{name:'下载日志',exact:true}).click();
     const download=await downloadPromise;
     assert.match(download.suggestedFilename(),/^LG6851F-状态看板-.*\.json$/);
     const logText=fs.readFileSync(await download.path(),'utf8'),log=JSON.parse(logText);
-    assert.deepEqual(log.events.map(e=>e.type),['missing','recovered']);
+    assert.deepEqual(log.events.map(e=>e.type),['missing']);
     const outage=log.events[0];
     assert.equal(outage.before.inputs.signal.rsrp,-93);
     assert.equal(outage.sample.missing.rsrp.reason,'信号样本已过期');
@@ -321,6 +331,18 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
     ]);
     for(const value of ['test-private','test-secret','192.0.2.20','first-boot','new-radio-epoch'])
      assert(!logText.includes(value),`export leaked ${value}`);
+    await page.evaluate(async()=>{vm.details=logDetails;await vm.sample(true);});
+    await page.getByRole('button',{name:'开启自动抓取',exact:true}).click();
+    await page.evaluate(async()=>{
+     vm.details={...logDetails,radio_details:{...logDetails.radio_details,
+      parsed:{bler:{nr:{dl_raw:0,ul_raw:null}}}}};
+     await vm.sample(true);
+    });
+    assert.equal(await page.getByRole('button',{name:'开启自动抓取',exact:true}).getAttribute('aria-pressed'),'false');
+    const stored=await page.evaluate(()=>JSON.parse(sessionStorage.getItem('lg6851f.dashboard.diagnostics.v1')));
+    assert.equal(stored.enabled,false);
+    assert.equal(stored.events.length,2);
+    assert.deepEqual(stored.events[1].sample.missing.nr_bler.directions,['ul']);
     await page.evaluate(()=>vm.unload());
    }
    assert.deepEqual(errors,[]);await page.close();

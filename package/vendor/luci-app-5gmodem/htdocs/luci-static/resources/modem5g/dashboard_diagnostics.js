@@ -3,7 +3,6 @@
 
 const KEY = 'lg6851f.dashboard.diagnostics.v1';
 const LIMIT = 80;
-const REPEAT_MS = 30000;
 const HEALTH = {
  radio_off: '射频关闭', radio_switching: '正在切换蜂窝网络', not_registered: '模组未注册',
  no_response: '当前没有有效的模组应答', registration_unavailable: '注册状态未返回',
@@ -119,15 +118,16 @@ function Capture(root) {
  this.events = [];
  this.dropped = 0;
  this.enabled = false;
+ this.pausedAfterCapture = false;
+ this.savedInTab = true;
  this.lastSample = null;
- this.signature = '';
- this.lastEventAt = 0;
  try {
   const saved = JSON.parse(sessionStorage.getItem(KEY) ?? 'null');
   if (saved?.schema === 1 && Array.isArray(saved.events)) {
    this.events = saved.events.slice(-LIMIT);
    this.dropped = saved.dropped || 0;
    this.enabled = saved.enabled === true;
+   this.pausedAfterCapture = !this.enabled && saved.paused_after_capture === true;
   }
  } catch (error) { /* Storage can be disabled by the browser. */ }
  this.toggle = root.querySelector('#mud-log-toggle');
@@ -141,21 +141,24 @@ Capture.prototype.updateControls = function() {
  this.toggle.textContent = this.enabled ? '停止自动抓取' : '开启自动抓取';
  this.toggle.setAttribute('aria-pressed', String(this.enabled));
  this.download.disabled = this.events.length === 0;
- this.status.textContent = this.enabled ?
-  (this.events.length ? `抓取中 · 已记录 ${this.events.length} 条` : '抓取中 · 等待缺值') :
-  (this.events.length ? `已停止 · 保留 ${this.events.length} 条` : '未开启');
+ if (this.enabled) this.status.textContent = '抓取中 · 首次缺值后自动暂停';
+ else if (this.pausedAfterCapture) this.status.textContent = this.savedInTab ?
+  '已保存缺值日志 · 已自动暂停' : '已自动暂停 · 请先下载日志';
+ else this.status.textContent = this.events.length ? `已停止 · 保留 ${this.events.length} 条` : '未开启';
 };
 
 Capture.prototype.persist = function() {
  try {
-  sessionStorage.setItem(KEY, JSON.stringify({ schema: 1, enabled: this.enabled, events: this.events, dropped: this.dropped }));
- } catch (error) { /* Keep the in-memory log available to download. */ }
+  sessionStorage.setItem(KEY, JSON.stringify({ schema: 1, enabled: this.enabled, events: this.events,
+   dropped: this.dropped, paused_after_capture: this.pausedAfterCapture }));
+  this.savedInTab = true;
+ } catch (error) { this.savedInTab = false; /* Keep the in-memory log available to download. */ }
 };
 
 Capture.prototype.toggleCapture = function() {
  this.enabled = !this.enabled;
+ this.pausedAfterCapture = false;
  this.lastSample = null;
- this.signature = '';
  this.persist();
  this.updateControls();
 };
@@ -165,7 +168,8 @@ Capture.prototype.request = function(name, state) {
 };
 
 Capture.prototype.observe = function({ trigger, rawCell, cell, report, request, display, current, pcc, wan, firmware, refreshing }) {
- if (!this.enabled || document.hidden) return;
+ // A warm render may show placeholders before the first live snapshot returns.
+ if (!this.enabled || document.hidden || !this.rpc.snapshot) return;
  const now = Date.now(), before = this.lastSample;
  const radio = readSummary(rawCell), shown = readSummary(cell);
  const mode = shown.act === 7 ? 'lte' : shown.nr?.band || [11, 13, 18, 19].includes(shown.act) ? 'nr' : before?.mode ?? null;
@@ -206,14 +210,11 @@ Capture.prototype.observe = function({ trigger, rawCell, cell, report, request, 
    pending: ['rsrp','metric-chips','neigh','radio-metrics','bler','bw','qci','ambr'].filter(id => display?.pending?.[id]) }
  };
  this.lastSample = snapshot;
- const hasMissing = Object.keys(missing).length > 0;
- const signature = hasMissing ? JSON.stringify(missing) : '';
- if (signature === this.signature && (!hasMissing || now - this.lastEventAt < REPEAT_MS)) return;
- const type = hasMissing ? (this.signature ? (signature === this.signature ? 'still_missing' : 'changed') : 'missing') : 'recovered';
- this.signature = signature;
- this.lastEventAt = now;
- this.events.push({ type, before, sample: snapshot });
+ if (!Object.keys(missing).length) return;
+ this.events.push({ type: 'missing', before, sample: snapshot });
  if (this.events.length > LIMIT) { this.events.shift(); this.dropped++; }
+ this.enabled = false;
+ this.pausedAfterCapture = true;
  this.persist();
  this.updateControls();
 };
