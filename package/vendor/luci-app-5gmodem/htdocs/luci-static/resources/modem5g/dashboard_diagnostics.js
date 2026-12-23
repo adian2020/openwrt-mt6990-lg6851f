@@ -23,7 +23,8 @@ const pair = row => ({ dl: number(row?.dl_mcs), ul: number(row?.ul_mcs) });
 const firmwareRevision = value => typeof value === 'string' ? value.match(/\br\d+-[a-f0-9]{7,16}\b/i)?.[0] ?? null : null;
 
 function cellId(row) {
- return row ? { rat: pick(row.rat, ['nr', 'lte']), band: number(row.band),
+ return row ? { rat: pick(row.rat, ['nr', 'lte']),
+  band: typeof row.band === 'string' && /^\d{1,4}$/.test(row.band) ? Number(row.band) : number(row.band),
   pci: number(row.pci), arfcn: number(row.arfcn ?? row.earfcn) } : null;
 }
 
@@ -192,6 +193,7 @@ Capture.prototype.observe = function({ trigger, rawCell, cell, report, request, 
   signal: { rsrp: shown.rsrp, rsrq: shown.rsrq, sinr: shown.sinr },
   current_cells: current.slice(0, 4).map(cellId), current_cell_count: current.length,
   mcs: pair({ dl_mcs: pcc?.dl_mcs ?? cell?.nr?.dl_mcs, ul_mcs: pcc?.ul_mcs ?? cell?.nr?.ul_mcs }),
+  pcc_modulation_codes: { dl: number(pcc?.dl_modulation_code), ul: number(pcc?.ul_modulation_code) },
   bandwidth_mhz: number(cell?.ca?.dl_total_mhz ?? cell?.nr?.bw_mhz ?? measuredWidth),
   qci: number(qos?.qci), qci_kind: pick(qos?.kind, ['QCI', '5QI']), cid: number(qos?.cid),
   ambr_mbps: { dl: rateMbps(qos?.dl ?? (number(ambr?.dl?.bps) ?? NaN) / 1e6),

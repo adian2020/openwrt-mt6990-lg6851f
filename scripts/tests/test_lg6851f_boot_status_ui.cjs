@@ -275,6 +275,7 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
     await page.evaluate(async()=>{
      window.stock=structuredClone(fullStock);
      stock.status.info.fw='OpenWrt SNAPSHOT r0-0895a68';
+     stock.cell.nr.band='78';
      stock.cell.ca.carriers[0].ul_mcs=0;
      stock.cell.ident={imei:'test-private-imei',imsi:'test-private-imsi',iccid:'test-private-iccid'};
      window.logDetails={...data,radio_details:{radio_epoch:stock.cell.radio_epoch,bler_age:1,stale:false,
@@ -290,6 +291,21 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
     await page.getByRole('button',{name:'开启自动抓取',exact:true}).click();
     assert.equal(await page.getByRole('button',{name:'停止自动抓取',exact:true}).getAttribute('aria-pressed'),'true');
     assert(await page.getByRole('button',{name:'下载日志',exact:true}).isDisabled(),'zero and valid readings do not create missing events');
+    await page.evaluate(async()=>{
+     Object.assign(stock.cell.ca.carriers[0],{dl_mcs:2,ul_mcs:30});
+     await vm.sample(true);
+    });
+    const nrMetrics=page.locator('#mud-radio-metrics');
+    assert.match(await nrMetrics.textContent(),/QPSK \/ MCS 30（无法推算）/);
+    assert.match(await nrMetrics.textContent(),/MCS 下\/上2 \/ 30/);
+    assert(await page.getByRole('button',{name:'下载日志',exact:true}).isDisabled(),'a reported MCS outside the approximation is not lost data');
+    await page.evaluate(async()=>{
+     stock.cell.ca.carriers[0].ul_modulation_code=4;
+     await vm.sample(true);
+    });
+    assert.match(await nrMetrics.textContent(),/QPSK \/ 原始编码 4/);
+    assert(await page.getByRole('button',{name:'下载日志',exact:true}).isDisabled());
+    await page.evaluate(()=>{window.logStock=structuredClone(stock);});
     await page.evaluate(async()=>{
      vm.unload();document.querySelector('main').replaceChildren(vm.render());
      if(!vm.diagnostics.enabled||vm.diagnostics.events.length)
@@ -322,6 +338,8 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
     assert.deepEqual(log.events.map(e=>e.type),['missing']);
     const outage=log.events[0];
     assert.equal(outage.before.inputs.signal.rsrp,-93);
+    assert.equal(outage.before.radio.nr.band,78);
+    assert.equal(outage.before.inputs.pcc_modulation_codes.ul,4);
     assert.equal(outage.sample.missing.rsrp.reason,'信号样本已过期');
     assert.equal(outage.sample.radio.measurement.state,'scope_changed');
     assert.equal(outage.sample.display_cache.clear_reason,'radio_epoch_changed');
