@@ -1,0 +1,224 @@
+diff --git a/modules/luci-base/htdocs/luci-static/resources/network.js b/modules/luci-base/htdocs/luci-static/resources/network.js
+--- a/modules/luci-base/htdocs/luci-static/resources/network.js
++++ b/modules/luci-base/htdocs/luci-static/resources/network.js
+@@ -4,6 +4,36 @@
+ 'require validation';
+ 'require baseclass';
+ 'require firewall';
++'require lg6851f.wireless_v20261023_53 as sharedWireless';
++
++// Cache slow metadata independently of live interface and device reads.
++function cachedNetworkRead(read, ttl) {
++	let flight, value, received, retryAt = 0, lastError;
++
++	return function(...args) {
++		if (flight)
++			return flight;
++		if (received != null && Date.now() - received < ttl)
++			return Promise.resolve(value);
++		if (Date.now() < retryAt)
++			return received != null ? Promise.resolve(value) : Promise.reject(lastError);
++
++		flight = Promise.resolve().then(() => read(...args)).then(result => {
++			value = result;
++			received = Date.now();
++			retryAt = 0;
++			return result;
++		}).catch(error => {
++			lastError = error;
++			retryAt = Date.now() + 5000;
++			if (received != null)
++				return value;
++			throw error;
++		}).finally(() => { flight = null; });
++
++		return flight;
++	};
++}
+ 
+ const proto_errors = {
+ 	CONNECT_FAILED:			_('Connection attempt failed'),
+@@ -52,22 +82,37 @@
+ 	expect: { '': {} }
+ });
+ 
+-const callLuciWirelessDevices = rpc.declare({
+-	object: 'luci-rpc',
+-	method: 'getWirelessDevices',
+-	expect: { '': {} }
+-});
+-
+-const callLuciBoardJSON = rpc.declare({
++let sharedWirelessData = sharedWireless.cached();
++let sharedWirelessFlight, sharedWirelessAt = 0;
++let sharedHostHintsFlight, sharedHostHintsAt = 0;
++
++function callLuciWirelessDevices(force) {
++	if (!force && sharedWirelessData && Date.now() - sharedWirelessAt < 1000)
++		return Promise.resolve(sharedWirelessData.radios || {});
++	if (sharedWirelessFlight)
++		return sharedWirelessFlight;
++
++	sharedWirelessFlight = sharedWireless.read().catch(() => (
++		sharedWireless.cached() || sharedWirelessData || { available: false, radios: {} }
++	)).then(data => {
++		sharedWirelessData = data;
++		sharedWirelessAt = Date.now();
++		return data.radios || {};
++	}).finally(() => { sharedWirelessFlight = null; });
++
++	return sharedWirelessFlight;
++}
++
++const callLuciBoardJSON = cachedNetworkRead(rpc.declare({
+ 	object: 'luci-rpc',
+ 	method: 'getBoardJSON'
+-});
+-
+-const callLuciHostHints = rpc.declare({
++}), 60000);
++
++const callLuciHostHints = cachedNetworkRead(rpc.declare({
+ 	object: 'luci-rpc',
+ 	method: 'getHostHints',
+ 	expect: { '': {} }
+-});
++}), 60000);
+ 
+ const callIwinfoAssoclist = rpc.declare({
+ 	object: 'iwinfo',
+@@ -103,11 +148,11 @@
+ 	expect: { '': {} }
+ });
+ 
+-const callNetworkProtoHandlers = rpc.declare({
++const callNetworkProtoHandlers = cachedNetworkRead(rpc.declare({
+ 	object: 'network',
+ 	method: 'get_proto_handlers',
+ 	expect: { '': {} }
+-});
++}), 60000);
+ 
+ let _init = null;
+ let _state = null;
+@@ -657,6 +702,54 @@
+  * current configuration details and to manipulate settings.
+  */
+ Network = baseclass.extend(/** @lends LuCI.network.prototype */ {
++	refreshSharedWifi() {
++		return initNetworkState().then(() => callLuciWirelessDevices(true)).then(radios => {
++			_state.radios = radios;
++			// The shared snapshot already carries names and IPs.
++			if (!sharedHostHintsFlight && Date.now() - sharedHostHintsAt >= 60000) {
++				sharedHostHintsAt = Date.now();
++				sharedHostHintsFlight = callLuciHostHints().then(hosts => {
++					_state.hosts = hosts || {};
++				}).catch(() => {}).finally(() => { sharedHostHintsFlight = null; });
++			}
++			return sharedWirelessData;
++		});
++	},
++
++	getSharedWifiStatus() {
++		return sharedWirelessData || sharedWireless.cached() || { fresh: false, partial: true };
++	},
++
++	formatWifiRate(rate) {
++		if (!rate || rate.rate == null || rate.rate === '' || !Number.isFinite(+rate.rate) || +rate.rate < 0)
++			return '--';
++
++		const parts = [`${+rate.rate / 1000}\xa0${_('Mbit/s')}`];
++		if (rate.mhz != null && Number.isFinite(+rate.mhz) && +rate.mhz > 0)
++			parts.push(`${+rate.mhz}\xa0${_('MHz')}`);
++
++		const mode = rate.eht ? 'EHT' : rate.he ? 'HE' : rate.vht ? 'VHT' : rate.ht ? 'HT' : null;
++		const nonnegative = value => value != null && value !== '' && Number.isInteger(+value) && +value >= 0;
++		if (mode) {
++			if (nonnegative(rate.mcs))
++				parts.push(`${mode === 'HT' ? '' : mode + '-'}MCS\xa0${+rate.mcs}`);
++			if (nonnegative(rate.nss) && +rate.nss > 0)
++				parts.push(`${mode}-NSS\xa0${+rate.nss}`);
++			if ((mode === 'HT' || mode === 'VHT') && rate.short_gi)
++				parts.push(_('Short GI').replace(/ /g, '\xa0'));
++
++			const gi = mode === 'EHT' ? rate.eht_gi : mode === 'HE' ? rate.he_gi : null;
++			if (nonnegative(gi))
++				parts.push(`${mode}-GI\xa0${+gi}`);
++			if (mode === 'HE' && nonnegative(rate.he_dcm))
++				parts.push(`HE-DCM\xa0${+rate.he_dcm}`);
++			if (mode === 'EHT' && nonnegative(rate.eht_dcm))
++				parts.push(`EHT-DCM\xa0${+rate.eht_dcm}`);
++		}
++
++		return parts.join(', ');
++	},
++
+ 	/**
+ 	 * Converts the given prefix size in bits to a netmask.
+ 	 *
+@@ -1906,7 +1999,11 @@
+  */
+ Hosts = baseclass.extend(/** @lends LuCI.network.Hosts.prototype */ {
+ 	__init__(hosts) {
+-		this.hosts = hosts;
++		this.hosts = Object.create(null);
++		for (const [mac, host] of Object.entries(hosts || {})) {
++			if (/^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(mac) && host && typeof host === 'object')
++				this.hosts[mac.toUpperCase()] = host;
++		}
+ 	},
+ 
+ 	/**
+@@ -1921,6 +2018,7 @@
+ 	 * the corresponding host.
+ 	 */
+ 	getHostnameByMACAddr(mac) {
++		mac = String(mac || '').toUpperCase();
+ 		return this.hosts[mac]
+ 			? (this.hosts[mac].name || null)
+ 			: null;
+@@ -1938,6 +2036,7 @@
+ 	 * the corresponding host.
+ 	 */
+ 	getIPAddrByMACAddr(mac) {
++		mac = String(mac || '').toUpperCase();
+ 		return this.hosts[mac]
+ 			? (L.toArray(this.hosts[mac].ipaddrs || this.hosts[mac].ipv4)[0] || null)
+ 			: null;
+@@ -1955,6 +2054,7 @@
+ 	 * the corresponding host.
+ 	 */
+ 	getIP6AddrByMACAddr(mac) {
++		mac = String(mac || '').toUpperCase();
+ 		return this.hosts[mac]
+ 			? (L.toArray(this.hosts[mac].ip6addrs || this.hosts[mac].ipv6)[0] || null)
+ 			: null;
+@@ -4368,6 +4468,17 @@
+ 	 * with this network.
+ 	 */
+ 	getAssocList() {
++		if (uci.get('wireless', this.getWifiDeviceName(), 'type') === 'vendor618') {
++			const device = this.getDevice();
++			if (device?._devstate('flags', 'up') === false || this.isDisabled())
++				return Promise.resolve([]);
++
++			const snapshot = sharedWirelessData;
++			return Promise.resolve(snapshot?.available
++				? (snapshot.clients || []).filter(client => client.ifname === this.getIfname())
++				: []);
++		}
++
+ 		const tasks = [];
+ 		let station;
+ 
+@@ -4521,6 +4632,10 @@
+ 	 * information or `00` if it cannot be determined.
+ 	 */
+ 	getCountryCode() {
++		const dev = this.getWifiDeviceName();
++		if (uci.get('wireless', dev, 'type') === 'vendor618')
++			return uci.get('wireless', dev, 'country') || this.ubus('dev', 'config', 'country') || '00';
++
+ 		return this.ubus('net', 'iwinfo', 'country') || this.ubus('dev', 'config', 'country') || '00';
+ 	},
+ 

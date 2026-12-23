@@ -19,10 +19,10 @@ RX_REPAIR = "development-history/V2.10/wifi-rebuild/patch-source.py"
 INTRABSS_SOURCE = "development-history/systemfix-source/systemfix-20261027-82-nullframe/ap_data.c"
 HOSTAPD_SOURCE = "development-history/V2.10/hostapd-native"
 NETWORK_RESOURCES = (
-    "network.js", "network_systemfix_v20261019_2.js", "firewall.js", "uqr.js",
-    "lg6851f/wireless_v20261019_2.js", "lg6851f/wireless_v20261023_53.js",
+    "network_systemfix_v20261019_2.js", "firewall.js", "uqr.js",
+    "lg6851f/wireless_v20261019_2.js",
     "tools/network.js", "tools/bridgevlan.js", "tools/dnsrecordhandlers.js",
-    "tools/firewall.js", "tools/widgets.js",
+    "tools/firewall.js",
     "view/network/interfaces_mbss_v20261027_81.js", "view/network/wireless_mbss_v20261027_86b.js",
     "view/network/switch.js", "view/network/switch-vlan.js", "view/network/switch-vlan.css",
     "view/network/routes.js", "view/network/dhcp.js", "view/network/dns.js",
@@ -30,6 +30,10 @@ NETWORK_RESOURCES = (
     "view/firewall/zones.js", "view/firewall/forwards.js", "view/firewall/rules.js",
     "view/firewall/snats.js", "view/firewall/ipsets.js", "view/firewall/custom.js",
 )
+# These resources now come from the same LuCI base package as form.js.
+LUCI_BASE_RUNTIME = tuple(f"www/luci-static/resources/{path}" for path in (
+    "network.js", "tools/widgets.js", "lg6851f/wireless_v20261023_53.js",
+))
 NETWORK_RUNTIME = (
     "etc/config/turboacc", "etc/init.d/turboacc",
     "etc/init.d/lg6851f-qdisc", "etc/hotplug.d/net/99-lg6851f-qdisc",
@@ -372,33 +376,6 @@ def set_wireless_defaults(path):
     path.write_text(config.replace(donor_5g_width, "\toption htmode 'EHT160'\n"))
 
 
-def add_luci_network_compat(path):
-    source = path.read_text()
-    method = "formatWifiRate:formatWifiRate,"
-    if source.count(method) != 1:
-        raise ValueError("固定 Pro 网络模块缺少速率格式化入口")
-    source = source.replace(method, method + r"""
-    formatWifiRateGeneration(rate) {
-        const generation = rate.eht ? 7 : rate.he ? 6 : rate.vht ? 5 : rate.ht ? 4 : null;
-        return generation == null ? null : _('Wi-Fi %d').format(generation).replace(/ /g, '\xa0');
-    },
-    fetchFingerprints() {
-        if (!L.hasSystemFeature('ufpd'))
-            return Promise.resolve(null);
-        return rpc.declare({
-            object: 'fingerprint',
-            method: 'fingerprint',
-            expect: { '': {} }
-        })();
-    },
-    formatMACAddr(mac, fingerprints) {
-        const address = String(mac ?? '').toUpperCase();
-        const vendor = fingerprints?.[address.toLowerCase()]?.vendor;
-        return vendor ? '%s (%s)'.format(address, vendor) : address;
-    },""")
-    path.write_text(source)
-
-
 def prepare_turboacc(path):
     source = path.read_text()
     replacements = {
@@ -631,7 +608,6 @@ def stage_image(args, sources, environment):
     # The Pro build turns the source rc wrapper into this init link at assembly.
     (args.work_dir / "network-runtime.txt").write_text("\n".join((*NETWORK_RUNTIME, NETWORK_MENU)) + "\n")
     set_wireless_defaults(payload / "etc/config/wireless")
-    add_luci_network_compat(payload / "www/luci-static/resources/network.js")
     prepare_turboacc(payload / "usr/libexec/lg6851f-turboacc")
     prepare_qdisc(payload / "usr/sbin/lg6851f-qdisc")
     log_wireless_width(payload / "lib/netifd/wireless/vendor618.sh")
@@ -656,7 +632,7 @@ def stage_image(args, sources, environment):
                         *PRO_CONTROL_SERVICES):
         (rc / (order + name)).symlink_to(f"../init.d/{name}")
     preferences = "etc/uci-defaults/97-lg6851f-pro-preferences"
-    managed = (*IMAGE_RUNTIME, *PRO_CONTROL_RUNTIME, *CLOUD_UI_RUNTIME, NETWORK_MENU, STATUS_MENU,
+    managed = (*IMAGE_RUNTIME, *LUCI_BASE_RUNTIME, *PRO_CONTROL_RUNTIME, *CLOUD_UI_RUNTIME, NETWORK_MENU, STATUS_MENU,
                flow_defaults, "etc/uci-defaults/90-lg6851f-network",
                "etc/uci-defaults/99-lg6851f-smart-core", "etc/uci-defaults/zz-lg6851f-smart-core",
                "usr/libexec/lg6851f-openclash-smart-core", "usr/libexec/lg6851f-openclash-firewall",

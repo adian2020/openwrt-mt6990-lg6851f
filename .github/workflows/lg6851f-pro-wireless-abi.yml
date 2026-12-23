@@ -102,6 +102,13 @@ jobs:
             "$GITHUB_WORKSPACE/package/lg6851f/pro-material/homeproxy-sing-box.patch"
           ./scripts/feeds update -a
           git -C feeds/packages apply "$GITHUB_WORKSPACE/package/lg6851f/pro-material/dockerd-openwrt-init.patch"
+          # Use the feed's form widgets and network API for the stock LuCI views.
+          git -C feeds/luci apply "$GITHUB_WORKSPACE/package/lg6851f/pro-material/luci-network-vendor618.patch"
+          luci_base=feeds/luci/modules/luci-base/htdocs/luci-static/resources
+          wireless_module=lg6851f/wireless_v20261023_53.js
+          mkdir -p "$luci_base/lg6851f"
+          git -C pro-source show "$PRO_BUILD_REVISION:files/www/luci-static/resources/$wireless_module" \
+            > "$luci_base/$wireless_module"
           # Keep the re-installable network APK on the same menus and views as the image.
           luci_network=feeds/luci/modules/luci-mod-network
           menu=usr/share/luci/menu.d/luci-mod-network.json
@@ -280,6 +287,17 @@ jobs:
             exit 1
           fi
           rootfs="$kdir/root.squashfs"
+          resources=www/luci-static/resources
+          unsquashfs -cat "$rootfs" "$resources/network.js" > "$RUNNER_TEMP/pro-luci-network.js"
+          unsquashfs -cat "$rootfs" "$resources/tools/widgets.js" > "$RUNNER_TEMP/pro-luci-widgets.js"
+          for method in fetchInterfaceDump fetchFingerprints formatWifiRateGeneration refreshSharedWifi getSharedWifiStatus; do
+            grep -E "\\b$method[[:space:]]*\\(" "$RUNNER_TEMP/pro-luci-network.js" >/dev/null
+          done
+          for widget in Password PasswordConfirm FolderSelect; do
+            grep -E "\\b$widget[[:space:]]*:" "$RUNNER_TEMP/pro-luci-widgets.js" >/dev/null
+          done
+          unsquashfs -ls "$rootfs" "$resources/lg6851f/wireless_v20261023_53.js" |
+            grep -Fx "squashfs-root/$resources/lg6851f/wireless_v20261023_53.js" >/dev/null
           for module in pro-wireless-verified/*.ko; do
             unsquashfs -cat "$rootfs" "usr/lib/lg6851f-vendor618/modules/${module##*/}" | cmp - "$module"
           done
