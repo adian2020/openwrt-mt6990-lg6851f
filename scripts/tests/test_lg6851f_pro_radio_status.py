@@ -34,6 +34,7 @@ function atrun(cmd) {
 let files = { '/proc/sys/kernel/random/boot_id': 'test-boot' }, mtimes = {}, commands = [], jobs = [];
 function system(cmd) { push(jobs, cmd); return 0; }
 function popen(cmd) { push(jobs, cmd); return {close:() => 0}; }
+function open(path, mode, permissions) { return {lock:() => true, close:() => true}; }
 function readfile(path) { return files[path] ?? null; }
 function glob(path) { return []; }
 function wireless_peek() { return {source:'wireless-management',wifi:{boot_id:'test-boot',clients_n:0,clients:[]}}; }
@@ -103,12 +104,38 @@ files[CONTROL_ACTIVE]='active';
 kick_radio_details(nr,120);
 delete files[CONTROL_ACTIVE];
 let file='/tmp/lg6851f-radio-request.json';
-files[file]=sprintf('%J',{status:'complete',updated:time()-119});
+files[file]=sprintf('%J',{status:'complete',radio_epoch:nr.radio_epoch,updated:time()-119});
 kick_radio_details(nr,120);
-files[file]=sprintf('%J',{status:'error',updated:time()-121});
+let delayed=length(jobs);
+files[file]=sprintf('%J',{status:'error',radio_epoch:nr.radio_epoch,updated:time()-31});
 kick_radio_details(nr,120);
-printf('%J',{jobs,commands});
+printf('%J',{delayed,jobs,commands});
 ''')
+        self.assertEqual(result["delayed"], 0)
+        self.assertEqual(result["commands"], [])
+        self.assertEqual(result["jobs"], [
+            "/usr/bin/lg6851f-radio-collect --auto 'test-boot::0' >/dev/null 2>&1 </dev/null &"
+        ])
+
+    def test_dashboard_tick_dispatches_the_bler_worker(self):
+        result = self.run_radio(r'''
+let now=120;
+let nr={health:{registered:1},radio_epoch:'test-boot::0',cfun:1,reg:{act:11},nr:{band:78}};
+monotonic=()=>now;
+live_once=()=>({sample_mono:now});
+dashboard_frame=()=>({cell:nr,status:{info:{wan:{up:1}}}});
+kick_ca=()=>null;
+kick_radio=()=>null;
+files[WATCH]=''+now;
+sampler_tick({traffic_interval:2},true);
+let warming=length(jobs);
+now+=2;
+sampler_tick({traffic_interval:2},false);
+now+=2;
+sampler_tick({traffic_interval:2},false);
+printf('%J',{warming,jobs,commands});
+''')
+        self.assertEqual(result["warming"], 0)
         self.assertEqual(result["commands"], [])
         self.assertEqual(result["jobs"], [
             "/usr/bin/lg6851f-radio-collect --auto 'test-boot::0' >/dev/null 2>&1 </dev/null &"

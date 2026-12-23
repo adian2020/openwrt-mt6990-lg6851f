@@ -1649,6 +1649,21 @@ function dashboard_frame(live,cfg) {
   wireless:wireless_peek(),poll_ms:2000};
 }
 
+function kick_radio_details(cell, uptime) {
+ if(!cell?.health?.registered||cell.cfun===0||cell.reg?.act==7||!cell.nr?.band||
+    !cell.radio_epoch||uptime<90||access(CONTROL_ACTIVE))return;
+ let attempt='/tmp/lg6851f-radio-attempt';
+ let last=loadjson(attempt);
+ if(last?.epoch==cell.radio_epoch && time()-last.ts>=0 && time()-last.ts<20)return;
+ let request=loadjson('/tmp/lg6851f-radio-request.json');
+ let age=time()-(request?.updated??0);
+ let interval=request?.status=='error'?30:request?.status=='no_bler'?60:120;
+ if(age>=0&&age<interval&&(request?.status=='reading'||request?.radio_epoch==cell.radio_epoch))return;
+ if(!storejson(attempt,attempt+'.new',{epoch:cell.radio_epoch,ts:time()}))return;
+ let child=popen('/usr/bin/lg6851f-radio-collect --auto '+shellquote(cell.radio_epoch)+' >/dev/null 2>&1 </dev/null &','r');
+ child?.close?.();
+}
+
 function sampler_tick(cfg,defer_slow) {
  let guard=open('/tmp/fiberhomedash.sample.lock','a',0600);if(!guard||!guard.lock('xn')){guard?.close();return;}
  cfg=cfg??config();
@@ -1702,21 +1717,6 @@ function sampler_loop() {
  }
  // Let CGI/static modules finish before starting the first background tick.
  timer=loop_timer(1000,step);loop_run();loop_done();
-}
-
-function kick_radio_details(cell, uptime) {
- if(!cell?.health?.registered||cell.cfun===0||cell.reg?.act==7||!cell.nr?.band||
-    !cell.radio_epoch||uptime<90||access(CONTROL_ACTIVE))return;
- let attempt='/tmp/lg6851f-radio-attempt';
- let last=loadjson(attempt);
- if(last?.epoch==cell.radio_epoch && time()-last.ts>=0 && time()-last.ts<20)return;
- let request=loadjson('/tmp/lg6851f-radio-request.json');
- let age=time()-(request?.updated??0);
- let interval=request?.status=='error'?30:request?.status=='no_bler'?60:120;
- if(age>=0&&age<interval&&(request?.status=='reading'||request?.radio_epoch==cell.radio_epoch))return;
- if(!storejson(attempt,attempt+'.new',{epoch:cell.radio_epoch,ts:time()}))return;
- let child=popen('/usr/bin/lg6851f-radio-collect --auto '+shellquote(cell.radio_epoch)+' >/dev/null 2>&1 </dev/null &','r');
- child?.close?.();
 }
 
 const methods = {
