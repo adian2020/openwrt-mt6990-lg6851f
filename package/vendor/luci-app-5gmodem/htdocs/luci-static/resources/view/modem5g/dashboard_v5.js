@@ -31,6 +31,29 @@ function rateBetween(previous,current){
  return current&&previous&&current.at-previous.at<=10?C.delta(previous,current):null;
 }
 const bootstrap=rpc.declare({object:'fiberhomedash',method:'bootstrap',nobatch:true,expect:{'':{}}});
+const REGISTRATION_GRACE_S=20;
+const MAX_RETAINED_SIGNAL_AGE_S=45;
+const wanOnline=wan=>wan?.up===true||wan?.up===1;
+
+function pendingRegistrationCell(stock, previous, now){
+ const cell=stock.cell, last=previous?.cell, info=stock.status.info, wan=info?.wan;
+ if(!last||cell?.error!=='not_registered'||cell.reg?.stat!==0||cell.cfun!==1||!wanOnline(wan)||
+    !stock.boot_id||stock.boot_id!==previous.bootId||!cell.radio_epoch||cell.radio_epoch!==last.radio_epoch)return null;
+ const oldAct=last.operator?.act??last.reg?.act, act=cell.operator?.act??cell.reg?.act;
+ const before=previous.wan;
+ if((oldAct!=null&&act!=null&&act!==oldAct)||
+    (cell.ident?.iccid&&last.ident?.iccid&&cell.ident.iccid!==last.ident.iccid)||
+    (previous.device&&info?.net?.mobile?.interface&&previous.device!==info.net.mobile.interface)||
+    (before.ip4&&wan.ip4&&before.ip4!==wan.ip4)||
+    (before.ip6&&wan.ip6&&before.ip6!==wan.ip6)||
+    (Number.isFinite(before.uptime)&&Number.isFinite(wan.uptime)&&wan.uptime<before.uptime))return null;
+ const elapsed=(now-previous.at)/1000;
+ const age=last.health.age+elapsed;
+ if(elapsed<0||elapsed>=REGISTRATION_GRACE_S||!Number.isFinite(last.health.age)||age>MAX_RETAINED_SIGNAL_AGE_S)return null;
+ return {...last,display_only:true,registration_pending:true,
+  health:{...last.health,age,retained:1,stale:1,delayed:1}};
+}
+
 function activeNrPcc(cell,report){
  const nr=cell?.nr;
  if(!nr?.serving)return null;
@@ -242,6 +265,7 @@ return view.extend({
 </div><!-- /mud-body -->`;
   this.previous=null;this.history={rx:[],tx:[]};this.disposed=false;this.identShown=false;this.identity=null;
   this.details=data;this.traffic=null;this.stock=null;this.rawCell=null;this.nextDetails=0;this.nextSnapshot=0;this.snapshotFailures=0;
+  this.lastRegistered=null;
   this.cellTable=this.root.querySelector('#fhd-neigh');
   this.detachThemes=[...this.root.querySelectorAll('.fhd-dashboard')].map(node=>stockTheme.attach(node));
   this.root.querySelector('.mud-hero-meta').append(E('span',{'class':'mud-chip',title:'单 SIM，使用 modem5g 数据接口'},'当前 SIM'));
@@ -389,10 +413,14 @@ return view.extend({
   }
   const cell=stock.cell;
   this.rawCell=cell;
+  const info=stock.status.info,wan=info?.wan,now=Date.now();
+  const pending=pendingRegistrationCell(stock,this.lastRegistered,now);
+  if(cell?.health?.registered&&cell.health.signal_valid&&!cell.display_only&&wanOnline(wan))
+   this.lastRegistered={bootId:stock.boot_id,cell,wan,device:info?.net?.mobile?.interface,at:now};
+  else if(!pending)this.lastRegistered=null;
   const prefill=!cell?.health?.signal_valid&&stock.prefill_cell?.health?.signal_valid&&
    stock.prefill_cell.radio_epoch===cell?.radio_epoch&&!['radio_off','not_registered','radio_switching'].includes(cell?.error);
-  this.stock=prefill?{...stock,cell:stock.prefill_cell}:stock;
-  const info=stock.status.info;
+  this.stock=pending?{...stock,cell:pending}:prefill?{...stock,cell:stock.prefill_cell}:stock;
   this.display.context(this.stock.cell,info);
   this.paint(this.details);
   this.paintFrequency(stock.cpu);this.paintDeviceLists({wireless:stock.wireless,lan:info?.lan});
@@ -494,7 +522,8 @@ return view.extend({
   const qos=cell?.qos;
   this.set('qci',qos?.qci??'--');
   this.q('qci').title=qos?.cid!=null?'CID '+qos.cid+' · '+(qos.apn||''):'当前数据承载没有返回可确认的 QoS 等级';
-  this.set('reg',cell?.health?.registered?'已注册':cell?.health?.alive?'未注册':'--');
+  this.set('reg',cell?.registration_pending?'注册待确认':cell?.health?.registered?'已注册':cell?.health?.alive?'未注册':'--');
+  this.q('reg').title=cell?.registration_pending?'暂沿用上次有效的信号和小区数据':'';
   const registration=cell?.health?.registered?cell.reg?.stat:null;
   this.set('roaming',registration===1?'否':[5,10].includes(registration)?'是':null);
   this.paintField('neigh',current.length||(Array.isArray(cell?.current_cells)&&!cell.display_only?'cells':null),()=>this.setMarkup(this.cellTable,stockDashboard.currentCellRows(current)));

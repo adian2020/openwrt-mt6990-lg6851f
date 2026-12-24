@@ -94,6 +94,27 @@ printf('%J', {commands,sample});
         self.assertEqual(result["sample"]["reg"], 5)
         self.assertEqual(result["sample"]["sig"]["rsrp"], -96)
 
+    def test_cell_reports_the_registration_sources_when_they_disagree(self):
+        result = self.run_radio(r'''
+let now=time();
+let sample={radio_context:radio_cache_scope(),ts:now-4,reg:1,reg_ts:now-4,reg_rat:'nr',
+ family:'nr',signal_ok:1,signal_ts:now-4,sig:{rsrp:-95},response_ts:now-4};
+files[FAST_CACHE]=sprintf('%J',sample);
+files[STATE]=sprintf('REGISTRATION=NOT_REGISTERED\nREGISTRATION_TS=%d\nUPDATED=%d\n',now-2,now);
+let vendor=build_cell();
+files[FAST_CACHE]=sprintf('%J',{...sample,ts:now-1,reg:0,reg_ts:now-1});
+files[STATE]=sprintf('REGISTRATION=HOME\nREGISTRATION_TS=%d\nUPDATED=%d\n',now-2,now);
+let at=build_cell();
+printf('%J',{vendor,at});
+''')
+        vendor = result["vendor"]["registration_readings"]
+        self.assertEqual((vendor["selected"], vendor["vendor_stat"], vendor["at_stat"]), ("vendor", 0, 1))
+        self.assertEqual(vendor["at_rat"], "nr")
+        self.assertGreater(vendor["at_age"], vendor["vendor_age"])
+        at = result["at"]["registration_readings"]
+        self.assertEqual((at["selected"], at["at_stat"], at["vendor_stat"]), ("at", 0, 1))
+        self.assertEqual(result["at"]["error"], "not_registered")
+
     def test_dashboard_bler_schedules_only_stable_registered_nr(self):
         result = self.run_radio(r'''
 let nr={health:{registered:1},radio_epoch:'test-boot::0',cfun:1,reg:{act:11},nr:{band:78}};

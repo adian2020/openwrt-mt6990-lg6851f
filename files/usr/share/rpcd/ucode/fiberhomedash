@@ -1327,7 +1327,8 @@ function modem_health(state,fast,serving,serving_ts) {
  let freg_ts=fast?.reg_ts??fast?.ts,freg_age=freg_ts!=null?now-freg_ts:null;
  let freg=freg_age!=null&&freg_age>=0&&freg_age<=SIGNAL_MAX_AGE?fast.reg:null;
  let reg=freg,reg_ts=freg!=null?freg_ts:null;
- if(vreg!=null&&(reg_ts==null||vreg_ts>reg_ts)){reg=vreg;reg_ts=vreg_ts;}
+ let reg_source=freg!=null?'at':null;
+ if(vreg!=null&&(reg_ts==null||vreg_ts>reg_ts)){reg=vreg;reg_ts=vreg_ts;reg_source='vendor';}
  let registered=is_registered(reg);
  let off=radio_ts!=null&&now>=radio_ts&&now-radio_ts<=90&&index(state.RADIO??'','RADIO_STATE_OFF')>=0&&(reg_ts==null||radio_ts>=reg_ts);
  let source=fast,limit=SIGNAL_MAX_AGE,kind='at-cache';
@@ -1362,6 +1363,8 @@ function modem_health(state,fast,serving,serving_ts) {
  let valid=alive&&registered&&source?.signal_ok&&age!=null&&age>=0&&age<=limit;
  return {alive:alive?1:0,registered:registered?1:0,signal_valid:valid?1:0,age:age,response_age:response_age,
   retained:source?.retained?1:0,stale:valid&&age>35?1:0,delayed:valid&&age>35?1:0,source:kind,reg:reg,fast:source,
+  registration_readings:{selected:reg_source,at_stat:freg,at_rat:fast?.reg_rat,at_age:freg_age,
+   vendor_stat:vreg,vendor_age:vreg_age},
   family:family,reg_rat:reg==freg?fast?.reg_rat:null,
   reason:off?'radio_off':!alive?'no_response':reg==null||reg==4?'registration_unavailable':!registered?'not_registered':age==null||age>limit?'stale_signal':!valid?'signal_unavailable':null};
 }
@@ -1548,6 +1551,7 @@ function build_cell(display_only) {
 		radio_epoch: context.epoch,
         display_only: display_only?true:false,
 		health: { alive: health.alive, registered: health.registered, signal_valid: health.signal_valid, age: health.age, response_age: health.response_age, retained: health.retained, stale: health.stale, delayed:health.delayed, source:health.source, reason: health.reason },
+		registration_readings: health.registration_readings,
 		error: health.signal_valid ? null : health.reason,
 		cfun: cfun,
 		reg: { stat: health.reg ?? 4, tac: null, cid: null, act: act },

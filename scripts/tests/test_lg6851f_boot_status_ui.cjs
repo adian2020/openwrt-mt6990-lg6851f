@@ -277,6 +277,8 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
      stock.status.info.fw='OpenWrt SNAPSHOT r0-0895a68';
      stock.cell.nr.band='78';
      stock.cell.ca.carriers[0].ul_mcs=0;
+     stock.cell.health.age=11;
+     stock.status.info.wan.uptime=300;
      stock.cell.ident={imei:'test-private-imei',imsi:'test-private-imsi',iccid:'test-private-iccid'};
      window.logDetails={...data,radio_details:{radio_epoch:stock.cell.radio_epoch,bler_age:1,stale:false,
       parsed:{bler:{nr:{dl_raw:0,ul_raw:0}}},output:'test-secret-raw-modem-output'},
@@ -287,6 +289,36 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
      await vm.sample(true);
     });
     assert.equal(await page.locator('#mud-bler').textContent(),'0 / 0');
+    await page.evaluate(async()=>{
+     window.registrationGap=structuredClone(logStock);
+     registrationGap.cell={...registrationGap.cell,cfun:1,reg:{act:11,stat:0},error:'not_registered',
+      health:{alive:true,registered:false,signal_valid:false,source:'vendor-status',reason:'not_registered'},
+      nr:null,current_cells:[],sig:{},ca:{valid:false,reason:'offline'},qos:null};
+     window.stock=registrationGap;
+     await vm.sample(true);
+    });
+    assert.equal(await page.locator('#mud-reg').textContent(),'注册待确认');
+    assert.match(await page.locator('#mud-rsrp').textContent(),/-93/);
+    assert.deepEqual(await cellRows.locator('tr td:first-child').allTextContents(),['NR n78 ★','NR n78']);
+    assert.deepEqual(await page.locator('#mud-bler,#mud-qci,#mud-bw,#mud-ambr').allTextContents(),
+     ['0 / 0','200 MHz','8','512 Mbps / 102.4 Mbps']);
+    await page.evaluate(async()=>{window.stock=structuredClone(logStock);await vm.sample(true);});
+    assert.equal(await page.locator('#mud-reg').textContent(),'已注册');
+    for(const stop of ['timeout','wan_down','radio_off','radio_epoch_changed','bearer_restarted']){
+     await page.evaluate(async why=>{
+      window.stock=structuredClone(logStock);await vm.sample(true);
+      window.stock=structuredClone(registrationGap);
+      if(why==='timeout')vm.lastRegistered.at-=31000;
+      if(why==='wan_down')stock.status.info.wan.up=0;
+      if(why==='radio_off'){stock.cell.cfun=0;stock.cell.error='radio_off';}
+      if(why==='radio_epoch_changed')stock.cell.radio_epoch='changed-session';
+      if(why==='bearer_restarted')stock.status.info.wan.uptime=1;
+      await vm.sample(true);
+     },stop);
+     assert.equal(await page.locator('#mud-rsrp').textContent(),'未获取',stop);
+     assert.equal(await cellRows.textContent(),'暂无服务小区测量数据',stop);
+    }
+    await page.evaluate(async()=>{window.stock=structuredClone(logStock);await vm.sample(true);});
     assert(await page.getByRole('button',{name:'下载日志',exact:true}).isDisabled());
     await page.getByRole('button',{name:'开启自动抓取',exact:true}).click();
     assert.equal(await page.getByRole('button',{name:'停止自动抓取',exact:true}).getAttribute('aria-pressed'),'true');

@@ -36,6 +36,7 @@ function rateMbps(value) {
 
 function readSummary(cell) {
  const health = cell?.health, ca = cell?.ca, measurement = cell?.measurement;
+ const registration = cell?.registration_readings;
  return {
   registered: flag(health?.registered), alive: flag(health?.alive), signal_valid: flag(health?.signal_valid),
   health_reason: pick(health?.reason ?? cell?.error, Object.keys(HEALTH)),
@@ -44,6 +45,10 @@ function readSummary(cell) {
   retained: flag(health?.retained),
   rsrp: number(cell?.sig?.rsrp), rsrq: number(cell?.sig?.rsrq), sinr: number(cell?.sig?.sinr),
   act: number(cell?.operator?.act ?? cell?.reg?.act), registration: number(cell?.reg?.stat), cfun: number(cell?.cfun),
+  registration_readings: { selected: pick(registration?.selected, ['at', 'vendor']),
+   at: { code: number(registration?.at_stat), rat: pick(registration?.at_rat, ['nr', 'lte']),
+    age_s: number(registration?.at_age) },
+   vendor: { code: number(registration?.vendor_stat), age_s: number(registration?.vendor_age) } },
   nr: cellId(cell?.nr && { ...cell.nr, rat: 'nr' }),
   lte: cellId(cell?.lte && { ...cell.lte, rat: 'lte' }),
   measurement: { state: pick(measurement?.state, [...Object.keys(MEASUREMENT), 'available']),
@@ -207,6 +212,7 @@ Capture.prototype.observe = function({ trigger, rawCell, cell, report, request, 
   refreshing: flag(refreshing), rpc, radio, details, inputs, missing,
   display_cache: { prefilled: flag(cell?.display_only), cleared_radio: flag(display?.clear?.signal),
    cleared_cells: flag(display?.clear?.cell), held_signal: flag(display?.holdSignal),
+   registration_pending: flag(cell?.registration_pending),
    clear_reason: pick(display?.radioClearReason, ['radio_off', 'not_registered', 'radio_switching',
     'radio_epoch_changed', 'radio_rat_changed', 'display_cache_expired', 'sim_changed']),
    pending: ['rsrp','metric-chips','neigh','radio-metrics','bler','bw','qci','ambr'].filter(id => display?.pending?.[id]) }
