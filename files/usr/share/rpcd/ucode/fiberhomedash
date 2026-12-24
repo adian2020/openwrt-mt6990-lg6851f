@@ -1406,8 +1406,11 @@ function current_cells(ca, measured, nr, lte, health, lte_only) {
            health.family==carrier.rat)
     fallback=health.fast?.sig??null;
   }
-  push(result,{...carrier,active:true,serving:primary,
-   rsrp:sample?.rsrp??fallback?.rsrp??null,rsrq:sample?.rsrq??fallback?.rsrq??null,
+  let ssb=!primary&&ca?.valid&&ca.age!=null&&ca.age>=0&&ca.age<=SIGNAL_MAX_AGE?carrier.ssb_signal:null;
+  let rsrp=sample?.rsrp??fallback?.rsrp??null;
+  push(result,{...carrier,active:true,serving:primary,ssb_signal:ssb,
+   rsrp:rsrp??ssb?.rsrp??null,rsrp_from_ssb:rsrp==null&&ssb!=null,
+   rsrq:sample?.rsrq??fallback?.rsrq??null,
    sinr:sample?.sinr??fallback?.sinr??null});
  }
  return result;

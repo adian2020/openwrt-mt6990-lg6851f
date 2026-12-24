@@ -195,6 +195,57 @@ printf('%J',{stale,other,fresh,jobs});
             f"/usr/bin/lg6851f-radio-collect --auto '{fresh['radio_epoch']}' >/dev/null 2>&1 </dev/null &"
         ])
 
+    def test_nr_secondary_carrier_uses_its_own_ssb_receive_chain(self):
+        result = self.run_radio(r'''
+let raw=`get all info success!
+pcc_type             = NR PCC
+pcc_band             = 78
+pcc_pci              = 17
+pcc_arfcn            = 633984
+pcc_dl_bandwidth     = 11
+scc_type             = NR SCC 1"
+scc_band             = 78
+scc_pci              = 112
+scc_arfcn            = 627264
+scc_dl_bandwidth     = 11
+Cmd Index=8
+nr5g_sig_info: cc_type = NR PCC
+nr5g_sig_info: ssb_rsrp_rx0 = -95 , ssb_rsrp_rx1 = -109 , ssb_rsrp_rx2 = -103 , ssb_rsrp_rx3 = -108
+nr5g_sig_info: ssb_snr_rx0 = 23 , ssb_snr_rx1 = 11 , ssb_snr_rx2 = 14 , ssb_snr_rx3 = 10
+nr5g_sig_info: cc_type = NR SCC 1
+nr5g_sig_info: rssi_rx0 = -73 , rssi_rx1 = -78 , rssi_rx2 = -73 , rssi_rx3 = -78
+nr5g_sig_info: trs_rsrp_rx0 = -101 , trs_rsrp_rx1 = -107 , trs_rsrp_rx2 = -104 , trs_rsrp_rx3 = -110
+nr5g_sig_info: trs_snr_rx0 = 11 , trs_snr_rx1 = 9 , trs_snr_rx2 = 8 , trs_snr_rx3 = 6
+nr5g_sig_info: ssb_rsrp_rx0 = -102 , ssb_rsrp_rx1 = -108 , ssb_rsrp_rx2 = -107 , ssb_rsrp_rx3 = -111
+nr5g_sig_info: ssb_snr_rx0 = 4 , ssb_snr_rx1 = -2 , ssb_snr_rx2 = -1 , ssb_snr_rx3 = -1
+Cmd Index=1`;
+let ca={...parse_ca(raw),valid:1,age:1};
+let neighbor={rat:'nr',pci:111,arfcn:627264,rsrp:-105,rsrq:-11.5,sinr:6.5};
+let matching={...neighbor,pci:112};
+let rows=current_cells(ca,[neighbor],null,null,{},false);
+let exact=current_cells(ca,[matching],null,null,{},false);
+let stale=current_cells({...ca,age:46},[neighbor],null,null,{},false);
+let missing=parse_ca(replace(raw,'cc_type = NR SCC 1','cc_type = NR SCC 2'));
+let duplicate=parse_ca(raw+'\nnr5g_sig_info: cc_type = NR SCC 1');
+let otherRx=parse_ca(replace(raw,'ssb_rsrp_rx1 = -108','ssb_rsrp_rx1 = -100'));
+printf('%J',{rows,exact,stale,missing,duplicate,otherRx});
+''')
+        primary, secondary = result['rows']
+        self.assertIsNone(primary['ssb_signal'])
+        self.assertEqual((secondary['pci'], secondary['arfcn']), (112, 627264))
+        self.assertEqual(secondary['rsrp'], -102)
+        self.assertTrue(secondary['rsrp_from_ssb'])
+        self.assertEqual(secondary['ssb_signal'], {'rx': 0, 'rsrp': -102, 'snr': 4})
+        self.assertIsNone(secondary['sinr'])
+        self.assertIsNone(secondary['rsrq'])
+        self.assertEqual((result['exact'][1]['rsrp'], result['exact'][1]['sinr']), (-105, 6.5))
+        self.assertFalse(result['exact'][1]['rsrp_from_ssb'])
+        self.assertIsNone(result['stale'][1]['ssb_signal'])
+        self.assertIsNone(result['stale'][1]['rsrp'])
+        for absent in ('missing', 'duplicate'):
+            self.assertNotIn('ssb_signal', result[absent]['carriers'][1])
+        self.assertEqual(result['otherRx']['carriers'][1]['ssb_signal'], {'rx': 1, 'rsrp': -100, 'snr': -2})
+
     def test_bootstrap_prefills_only_bounded_same_session_bler(self):
         result = self.run_radio(r'''
 let now=time(),epoch=cell_context().epoch;

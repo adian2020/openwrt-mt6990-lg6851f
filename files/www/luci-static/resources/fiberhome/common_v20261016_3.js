@@ -446,9 +446,9 @@ function currentCellRows(rows) {
 			(n.serving ? ' ★' : '') + '</td>' +
 			'<td>' + esc(n.pci != null ? n.pci : '--') + '</td>' +
 			'<td>' + esc(n.arfcn != null ? n.arfcn : '--') + '</td>' +
-			'<td style="color:' + qCol(level) + '">' + (n.rsrp != null ? n.rsrp.toFixed(1) : '--') + '</td>' +
+			'<td style="color:' + qCol(level) + '"' + (n.rsrp_from_ssb ? ' title="SSB RSRP"' : '') + '>' + (n.rsrp != null ? n.rsrp.toFixed(1) : '--') + '</td>' +
 			'<td>' + (n.rsrq != null ? n.rsrq.toFixed(1) : '--') + '</td>' +
-			'<td>' + (n.sinr != null ? n.sinr.toFixed(1) : '--') + '</td></tr>';
+			'<td>' + (n.sinr != null ? n.sinr.toFixed(1) : n.ssb_signal?.snr != null ? 'SNR ' + esc(n.ssb_signal.snr) : '--') + '</td></tr>';
 	}).join('');
 }
 

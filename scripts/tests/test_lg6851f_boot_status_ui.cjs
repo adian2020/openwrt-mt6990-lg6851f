@@ -9,6 +9,8 @@ for(const name of ['modem5g/cellular_v3','modem5g/cpe_v3','modem5g/mu_v1','modem
 files.fan=fs.readFileSync(path.join(root,'package/vendor/luci-app-pwmfan/htdocs/luci-static/resources/pwmfan/visual_v1.js'),'utf8');
 files.stockCells=fs.readFileSync(path.join(root,'files/www/luci-static/resources/lg6851f/cells_v20261021_27.js'),'utf8');
 files.stockDashboard=fs.readFileSync(path.join(root,'files/www/luci-static/resources/fiberhome/common_v20261016_3.js'),'utf8');
+files.cellStatus=fs.readFileSync(path.join(root,'files/www/luci-static/resources/view/modem5g/status_cells_ca_v20261021_27.js'),'utf8');
+files.carriers=fs.readFileSync(path.join(root,'files/www/luci-static/resources/lg6851f/carriers_v20261020_24.js'),'utf8');
 files.stockTheme=fs.readFileSync(path.join(root,'files/www/luci-static/resources/lg6851f/theme_v20261015_1.js'),'utf8');
 files.sharedWireless=fs.readFileSync(path.join(root,'files/www/luci-static/resources/lg6851f/wireless_v20261023_53.js'),'utf8');
 files.displayStore=fs.readFileSync(path.join(root,'files/www/luci-static/resources/lg6851f/dashboard_cache_v20261022_44.js'),'utf8');
@@ -25,7 +27,7 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
    await page.addStyleTag({content:css});
    await page.evaluate(async files=>{
     window.E=(tag,attrs={},children=[])=>{const el=document.createElement(tag);for(const[k,v]of Object.entries(attrs)){if(typeof v==='function')el.addEventListener(k,v);else if(v!=null)el.setAttribute(k,v);}const add=v=>{if(Array.isArray(v))v.forEach(add);else if(v!=null)el.append(v instanceof Node?v:document.createTextNode(String(v)));};add(children);return el;};
-    window.L={url:p=>'/'+p,hasViewPermission:()=>true,env:{}};
+    window.L={url:p=>'/'+p,resource:p=>'/resources/'+p,hasViewPermission:()=>true,env:{}};
     window._=value=>value;
     window.deviceRequests=[];
     const baseclass={extend:x=>x},rpc={declare:spec=>async(...args)=>{
@@ -44,7 +46,7 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
       return {status:structuredClone(window.ledgerStatus)};
      }
      throw Error('Unexpected RPC '+spec.method);
-    }},ui={};
+    }},ui={createHandlerFn:(view,fn)=>fn.bind(view)};
     const cellular=new Function('baseclass',files['modem5g/cellular_v3'])(baseclass);
     const C=new Function('baseclass','rpc','ui','cellular',files['modem5g/cpe_v3'])(baseclass,rpc,ui,cellular);
     const M=new Function('baseclass','rpc','ui',files['modem5g/mu_v1'])(baseclass,rpc,ui);
@@ -52,6 +54,9 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
     const stockCells=new Function('baseclass',files.stockCells)(baseclass);
     const stockDashboard=new Function('baseclass','rpc',files.stockDashboard)(baseclass,rpc);
     const stockTheme=new Function('baseclass',files.stockTheme)(baseclass);
+    const carriers=new Function('baseclass',files.carriers)(baseclass);
+    window.cellStatus=new Function('view','sharedCells','CA','theme','rpc','ui','M',files.cellStatus)(
+     {extend:x=>x},stockCells,carriers,stockTheme,rpc,ui,stockDashboard);
     window.sharedWireless=new Function('baseclass','rpc',files.sharedWireless)(baseclass,rpc);
     const displayStore=new Function('baseclass',files.displayStore)(baseclass);
     const diagnostics=new Function('baseclass',files['modem5g/dashboard_diagnostics'])(baseclass);
@@ -172,10 +177,25 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
    assert.equal(await currentCells.locator('h3').textContent(),'当前小区');
    assert.equal(await currentCells.locator('button').count(),0);
    assert.equal(await page.getByRole('button',{name:'读取无线参数',exact:true}).count(),0);
-   assert.deepEqual(await currentCells.locator('th').allTextContents(),['制式/频段','PCI','频点','RSRP','RSRQ','SINR']);
+   assert.deepEqual(await currentCells.locator('th').allTextContents(),['制式/频段','PCI','频点','RSRP','RSRQ','SINR / SNR']);
    assert.equal(await cellRows.innerHTML(),await page.evaluate(()=>originalRows(stock.cell)));
    assert.deepEqual(await cellRows.locator('tr').first().locator('td').allTextContents(),['NR n78 ★','17','633984','-91.5','-10.0','19.5']);
    assert.deepEqual(await cellRows.locator('tr td:first-child').allTextContents(),['NR n78 ★','NR n78']);
+   if(width===360&&!dark){
+    await page.evaluate(()=>{
+     window.stock=structuredClone(originalStock);
+     Object.assign(stock.cell.current_cells[1],{pci:112,rsrp:-102,rsrp_from_ssb:true,ssb_signal:{rx:0,rsrp:-102,snr:4}});
+     vm.paintSnapshot(stock);
+     document.querySelector('main').append(cellStatus.render([stock,{raw:''}]));
+     cellStatus.unload();
+    });
+    assert.deepEqual(await cellRows.locator('tr').nth(1).locator('td').allTextContents(),['NR n78','112','627264','-102.0','--','SNR 4']);
+    const statusRow=page.locator('#lg-cells tr').nth(1);
+    assert.deepEqual(await statusRow.locator('td').allTextContents(),['NR · n78','112','627264','-102','--','SNR 4']);
+    assert.equal(await statusRow.locator('td').nth(3).getAttribute('title'),'SSB RSRP');
+    assert.equal(await page.locator('#lg-neighbors').locator('..').locator('th').last().textContent(),'SINR');
+    await page.evaluate(()=>{cellStatus.root.remove();window.stock=originalStock;vm.paintSnapshot(stock);});
+   }
    const scroll=currentCells.locator('.fhd-scroll');
    if(width<480){
     assert(await scroll.evaluate(el=>el.scrollWidth>el.clientWidth),'previous table scrolls within the mobile panel');

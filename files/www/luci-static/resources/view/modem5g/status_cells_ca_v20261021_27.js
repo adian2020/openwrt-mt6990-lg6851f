@@ -180,7 +180,7 @@ return view.extend({
   }
   const restore=this.el('reapply-cell');if(restore)restore.disabled=this.busy||r.MODE!=='cell';
  },
- cellTable(body){return E('div',{'class':'lg-table'},E('table',{'class':'lg-cell-table'},[E('colgroup',{},[22,10,20,16,16,16].map(w=>E('col',{style:'width:'+w+'%'}))),E('thead',{},E('tr',{},['制式 / 频段','PCI','频点','RSRP','RSRQ','SINR'].map(t=>E('th',{},t)))),body]));},
+ cellTable(body,quality='SINR'){return E('div',{'class':'lg-table'},E('table',{'class':'lg-cell-table'},[E('colgroup',{},[22,10,20,16,16,16].map(w=>E('col',{style:'width:'+w+'%'}))),E('thead',{},E('tr',{},['制式 / 频段','PCI','频点','RSRP','RSRQ',quality].map(t=>E('th',{},t)))),body]));},
  reapplySaved(){const r=this.savedCell();if(r?.MODE!=='cell'){this.message('没有可恢复的小区记录。','cell','error');return;}return this.job('set-cell',{rat:r.RAT,band:+r.BAND,arfcn:+r.ARFCN,pci:r.PCI==='65535'?'':r.PCI});},
 
  applyBands(rat){
@@ -223,7 +223,7 @@ return view.extend({
   const caSignature=JSON.stringify([c.ca?.valid,c.ca?.reason,c.ca?.ts,c.ca?.carriers]);
   if(this._caSignature!==caSignature){this.el('ca-rows').replaceChildren(...CA.rows(c.ca));this._caSignature=caSignature;}
   this.updateLockDisplay();
-  const signature=JSON.stringify(this.cells.map(r=>[r.active,r.serving,r.rat,r.band,r.pci,r.arfcn,r.rsrp,r.rsrq,r.sinr,r.retained,r.historical,r.sample_ts]));
+  const signature=JSON.stringify(this.cells.map(r=>[r.active,r.serving,r.rat,r.band,r.pci,r.arfcn,r.rsrp,r.rsrq,r.sinr,r.ssb_signal?.snr,r.rsrp_from_ssb,r.retained,r.historical,r.sample_ts]));
   if(this._cellsSignature!==signature){
    const note=this.el('neighbors-note'), historical=this.cells.some(row=>row.historical);
    const retained=this.cells.some(row=>!row.active&&row.retained);
@@ -235,9 +235,10 @@ return view.extend({
      const label=row.historical?[
       bandLabel(row),E('br'),E('small',{class:'lg-muted'},'历史 · '+new Date(row.sample_ts*1000).toLocaleString())
      ]:bandLabel(row);
-     const metrics=[row.pci,row.arfcn,text(row.rsrp),text(row.rsrq),text(row.sinr)];
+     const quality=row.sinr!=null?text(row.sinr):row.ssb_signal?.snr!=null?'SNR '+text(row.ssb_signal.snr):'--';
+     const metrics=[row.pci,row.arfcn,text(row.rsrp),text(row.rsrq),quality];
      return E('tr',row.historical?{}:{'data-cell':'1',click:()=>this.chooseCell(row)},
-      [E('td',{},label),...metrics.map(v=>E('td',{},String(v)))]);
+      [E('td',{},label),...metrics.map((v,i)=>E('td',{title:i===2&&row.rsrp_from_ssb?'SSB RSRP':null},String(v)))]);
     }):[E('tr',{},E('td',{colspan:6},serving?'当前没有服务小区测量数据':'本次开机暂无邻区测量数据'))]));
    }
    this._cellsSignature=signature;
@@ -271,7 +272,7 @@ return view.extend({
      E('label',{'class':'lg-field'},['PCI（可留空）',E('input',{id:'lg-pci',type:'number',min:0,max:1007,placeholder:'留空只锁频点'})])]),
     E('div',{'class':'lg-row lg-cell-apply'},this.button('应用小区锁定',()=>this.applyCell(),'lg-primary')),
     feedback('cell'),
-    E('section',{'class':'lg-cell-measurement'},[E('h3',{},'当前小区'),this.cellTable(E('tbody',{id:'lg-cells'}))]),
+    E('section',{'class':'lg-cell-measurement'},[E('h3',{},'当前小区'),this.cellTable(E('tbody',{id:'lg-cells'}),'SINR / SNR')]),
     E('section',{'class':'lg-cell-measurement'},[E('h3',{},'邻区测量'),E('p',{id:'lg-neighbors-note',class:'lg-muted',hidden:true},'暂显示上次有效邻区测量，正在等待新数据。'),this.cellTable(E('tbody',{id:'lg-neighbors'}))])]),
    section('恢复自动',[
     E('div',{'class':'lg-row'},[this.button('频段恢复自动',()=>this.job('reset-bands')),this.button('全部重置为自动',()=>this.job('reset-all'),'lg-danger')]),

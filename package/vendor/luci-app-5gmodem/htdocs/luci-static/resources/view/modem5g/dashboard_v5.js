@@ -274,7 +274,7 @@ return view.extend({
   <div class="fhd-sec">
     <h3>当前小区</h3>
     <div class="fhd-scroll">
-      <table class="fhd-table"><thead><tr><th>制式/频段</th><th>PCI</th><th>频点</th><th>RSRP</th><th>RSRQ</th><th>SINR</th></tr></thead>
+      <table class="fhd-table"><thead><tr><th>制式/频段</th><th>PCI</th><th>频点</th><th>RSRP</th><th>RSRQ</th><th>SINR / SNR</th></tr></thead>
       <tbody id="fhd-neigh"><tr><td colspan="6" style="color:var(--fhd-muted,var(--fhd-muted,#777))">--</td></tr></tbody></table>
     </div>
   </div>

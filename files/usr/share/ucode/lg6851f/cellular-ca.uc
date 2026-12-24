@@ -6,6 +6,46 @@ function number(s) {
 }
 function valid(n,max) { return n != null && n >= 0 && n <= max; }
 function metric(v) { let n=number(v); return n==255 || n==65535 ? null : n; }
+
+function nr_scc_label(value) {
+ let label=match(trim(value??''), /^NR SCC[[:space:]]+([0-9]{1,2})"?$/);
+ return label ? label[1] : null;
+}
+
+function nr_scc_signals(lines) {
+ let signals={}, report=null;
+ for(let line in lines) {
+  line=trim(line);
+  if(index(line,'Cmd Index=')==0)report=null;
+  let carrier=match(line,/^nr5g_sig_info:[[:space:]]+cc_type[[:space:]]*=[[:space:]]*(.*)$/);
+  if(carrier){
+   let label=nr_scc_label(carrier[1]);
+   report=null;
+   if(label!=null){
+    if(label in signals)signals[label]=null;
+    else {report={};signals[label]=report;}
+   }
+   continue;
+  }
+  if(!report||!match(line,/^nr5g_sig_info:[[:space:]]+ssb_/))continue;
+  for(let field in split(substr(line,length('nr5g_sig_info:')),',')){
+   let value=match(trim(field),/^(ssb_(rsrp|snr)_rx[0-3])[[:space:]]*=[[:space:]]*(-?[0-9]+)$/);
+   if(value)report[value[1]]=int(value[3]);
+  }
+ }
+ return signals;
+}
+
+function strongest_ssb(report) {
+ let best=null;
+ for(let rx=0;rx<4;rx++){
+  let rsrp=report?.['ssb_rsrp_rx'+rx],snr=report?.['ssb_snr_rx'+rx];
+  if(rsrp==null||rsrp< -160||rsrp> -20||(best&&rsrp<=best.rsrp))continue;
+  best={rx,rsrp,snr:snr!=null&&snr>=-60&&snr<=80?snr:null};
+ }
+ return best;
+}
+
 /* This firmware's NR code 11 was cross-checked with the original band getter
  * returning 100M. Other codes are learned only from this same vendor getter,
  * matching RAT and primary ARFCN. Do not borrow Qualcomm/other AT enums. */
@@ -18,7 +58,8 @@ export function parse_ca(text, previous_maps) {
  let blocks=[],current=null,band={},maps={nr:{'11':100},lte:{}};
  for(let rat in ['nr','lte']) for(let key,value in (previous_maps?.[rat]??{}))
   if(match(key,/^[0-9]+$/)&&value>0&&value<=400) maps[rat][key]=value;
- for(let line in split(text??'','\n')) {
+ let lines=split(text??'','\n');
+ for(let line in lines) {
   let m=match(trim(line),/^(pcc|scc)_([a-z0-9_]+)[[:space:]]*=[[:space:]]*(.*)$/);
   if(m) {
    if(m[2]=='type') { current={role:m[1],values:{}};push(blocks,current); }
@@ -29,6 +70,13 @@ export function parse_ca(text, previous_maps) {
   if(b) { band[b[1]]=band[b[1]]??{};band[b[1]][replace(b[2],'earfcn','arfcn')]=number(b[3]); }
  }
  if(!length(blocks)||length(blocks)>32||blocks[0].role!='pcc') return null;
+ // Join native signal reports by SCC label inside this CA read. Labels without
+ // an index, duplicate labels and PCC readings cannot identify an NR SCC.
+ let signals=nr_scc_signals(lines), labels={};
+ for(let block in blocks){
+  let label=nr_scc_label(block.values.type);
+  if(label!=null)labels[label]=(labels[label]??0)+1;
+ }
  let carriers=[],seen={},pcc_count=0;
  for(let block in blocks) {
   let v=block.values,t=match(v.type??'',/^(NR|LTE) (PCC|SCC)/);
@@ -56,6 +104,9 @@ export function parse_ca(text, previous_maps) {
    dl_rb:metric(v.dl_rb),ul_rb:metric(v.ul_rb),
    dl_mimo_code:metric(v.dl_mimo),ul_mimo_code:metric(v.ul_mimo),
    dl_modulation_code:metric(v.dl_modulation),ul_modulation_code:metric(v.ul_modulation)};
+  let label=nr_scc_label(v.type);
+  let ssb=label!=null&&labels[label]==1?strongest_ssb(signals[label]):null;
+  if(ssb)c.ssb_signal=ssb;
   seen[key]=c;push(carriers,c);
  }
  if(pcc_count!=1) return null;
