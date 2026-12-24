@@ -15,8 +15,8 @@ exec 9>/var/lock/luci-modem5g-control.lock
 
 printf 'LG6851F_CA_STARTED_TS=%s\n' "$(date +%s)"
 rc=0
-# 0 init, 21 current band, 25/5 CA, 8 per-carrier signal, 1 release, -1 exit.
-printf '0\n21\n25\n5\n8\n1\n-1\n' | /usr/bin/timeout -k 2 15 /usr/bin/sample_nw || rc=$?
+# 0 init, 21 current band, 25/5 CA, 27/3 per-carrier measurements, 1 release, -1 exit.
+printf '0\n21\n25\n5\n27\n3\n1\n-1\n' | /usr/bin/timeout -k 2 15 /usr/bin/sample_nw || rc=$?
 printf '\nLG6851F_CA_CAPTURED_TS=%s\n' "$(date +%s)"
 # Let the SDK control session release ttyCMIPC6 before granting the lock.
 sleep 6

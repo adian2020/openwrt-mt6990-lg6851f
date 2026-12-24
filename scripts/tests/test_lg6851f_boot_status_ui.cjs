@@ -184,7 +184,8 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
    if(width===360&&!dark){
     await page.evaluate(()=>{
      window.stock=structuredClone(originalStock);
-     Object.assign(stock.cell.current_cells[1],{pci:112,rsrp:-102,rsrp_from_ssb:true,ssb_signal:{rx:0,rsrp:-102,snr:4,age:300}});
+     Object.assign(stock.cell.current_cells[1],{pci:112,rsrp:-102,rsrp_from_ssb:true,
+      ssb_signal:{rx:0,rsrp:-102,snr:4,age:300},ca_signal_ages:{rsrp:300}});
      vm.paintSnapshot(stock);
      document.querySelector('main').append(cellStatus.render([stock,{raw:''}]));
      cellStatus.unload();
@@ -194,6 +195,14 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
     assert.deepEqual(await statusRow.locator('td').allTextContents(),['NR · n78','112','627264','-102 上次','--','--']);
     assert.equal(await statusRow.locator('td').nth(3).getAttribute('title'),'SSB RSRP');
     assert.equal(await page.locator('#lg-neighbors').locator('..').locator('th').last().textContent(),'SINR');
+    await page.evaluate(()=>{
+     Object.assign(stock.cell.current_cells[1],{rsrp:-101,rsrq:-11.5,sinr:6,rsrp_from_ssb:false,
+      ca_signal_ages:{rsrp:300,rsrq:300,sinr:300}});
+     vm.paintSnapshot(stock);
+     cellStatus.paintStatus(stock);
+    });
+    assert.deepEqual(await cellRows.locator('tr').nth(1).locator('td').allTextContents(),['NR n78','112','627264','-101.0 上次','-11.5 上次','6.0 上次']);
+    assert.deepEqual(await statusRow.locator('td').allTextContents(),['NR · n78','112','627264','-101 上次','-11.5 上次','6 上次']);
     await page.evaluate(()=>{cellStatus.root.remove();window.stock=originalStock;vm.paintSnapshot(stock);});
    }
    const scroll=currentCells.locator('.fhd-scroll');

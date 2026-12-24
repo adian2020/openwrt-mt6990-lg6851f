@@ -223,7 +223,7 @@ return view.extend({
   const caSignature=JSON.stringify([c.ca?.valid,c.ca?.reason,c.ca?.ts,c.ca?.carriers]);
   if(this._caSignature!==caSignature){this.el('ca-rows').replaceChildren(...CA.rows(c.ca));this._caSignature=caSignature;}
   this.updateLockDisplay();
-  const signature=JSON.stringify(this.cells.map(r=>[r.active,r.serving,r.rat,r.band,r.pci,r.arfcn,r.rsrp,r.rsrq,r.sinr,r.rsrp_from_ssb,r.ssb_signal?.age>45,r.retained,r.historical,r.sample_ts]));
+  const signature=JSON.stringify(this.cells.map(r=>[r.active,r.serving,r.rat,r.band,r.pci,r.arfcn,r.rsrp,r.rsrq,r.sinr,r.rsrp_from_ssb,...['rsrp','rsrq','sinr'].map(k=>r.ca_signal_ages?.[k]>45),r.retained,r.historical,r.sample_ts]));
   if(this._cellsSignature!==signature){
    const note=this.el('neighbors-note'), historical=this.cells.some(row=>row.historical);
    const retained=this.cells.some(row=>!row.active&&row.retained);
@@ -235,9 +235,9 @@ return view.extend({
      const label=row.historical?[
       bandLabel(row),E('br'),E('small',{class:'lg-muted'},'历史 · '+new Date(row.sample_ts*1000).toLocaleString())
      ]:bandLabel(row);
-     const retainedSsb=row.rsrp_from_ssb&&row.ssb_signal?.age>45;
-     const rsrp=retainedSsb?[text(row.rsrp),E('small',{},' 上次')]:text(row.rsrp);
-     const metrics=[text(row.pci),text(row.arfcn),rsrp,text(row.rsrq),text(row.sinr)];
+     const values=['rsrp','rsrq','sinr'].map(key=>row.ca_signal_ages?.[key]>45
+      ?[text(row[key]),E('small',{},' 上次')]:text(row[key]));
+     const metrics=[text(row.pci),text(row.arfcn),...values];
      return E('tr',row.historical?{}:{'data-cell':'1',click:()=>this.chooseCell(row)},
       [E('td',{},label),...metrics.map((v,i)=>E('td',{title:i===2&&row.rsrp_from_ssb?'SSB RSRP':null},v))]);
     }):[E('tr',{},E('td',{colspan:6},serving?'当前没有服务小区测量数据':'本次开机暂无邻区测量数据'))]));

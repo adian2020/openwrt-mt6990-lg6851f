@@ -13,13 +13,15 @@ function nr_scc_label(value) {
 }
 
 function nr_scc_signals(lines) {
- let signals={}, report=null;
+ let chains={}, serving={}, report=null, per_chain=false;
  for(let line in lines) {
   line=trim(line);
   if(index(line,'Cmd Index=')==0)report=null;
-  let carrier=match(line,/^nr5g_sig_info:[[:space:]]+cc_type[[:space:]]*=[[:space:]]*(.*)$/);
+  let carrier=match(line,/^(nr5g_sig_info:[[:space:]]+)?cc_type[[:space:]]*=[[:space:]]*(.*)$/);
   if(carrier){
-   let label=nr_scc_label(carrier[1]);
+   let label=nr_scc_label(carrier[2]);
+   per_chain=carrier[1]!=null;
+   let signals=per_chain?chains:serving;
    report=null;
    if(label!=null){
     if(label in signals)signals[label]=null;
@@ -27,13 +29,19 @@ function nr_scc_signals(lines) {
    }
    continue;
   }
-  if(!report||!match(line,/^nr5g_sig_info:[[:space:]]+ssb_/))continue;
+  if(!report)continue;
+  if(!per_chain){
+   let value=match(line,/^(serv_(rsrp|rsrq|snr)|ssb_(rsrp|snr)_avg)[[:space:]]*=[[:space:]]*(-?[0-9]+)$/);
+   if(value)report[value[1]]=value[4];
+   continue;
+  }
+  if(!match(line,/^nr5g_sig_info:[[:space:]]+ssb_/))continue;
   for(let field in split(substr(line,length('nr5g_sig_info:')),',')){
    let value=match(trim(field),/^(ssb_(rsrp|snr)_rx[0-3])[[:space:]]*=[[:space:]]*(-?[0-9]+)$/);
    if(value)report[value[1]]=int(value[3]);
   }
  }
- return signals;
+ return {chains,serving};
 }
 
 function strongest_ssb(report) {
@@ -46,6 +54,18 @@ function strongest_ssb(report) {
  return best;
 }
 
+function serving_measurement(report, decode) {
+ if(!report||!decode)return null;
+ let rsrp=decode(report.serv_rsrp,'rsrp',11),rsrq=decode(report.serv_rsrq,'rsrq',11);
+ let sinr=decode(report.serv_snr,'sinr',11);
+ return rsrp!=null||rsrq!=null||sinr!=null?{rsrp,rsrq,sinr}:null;
+}
+
+function average_ssb(report) {
+ let rsrp=report?.ssb_rsrp_avg!=null?int(report.ssb_rsrp_avg):null;
+ return rsrp!=null&&rsrp>=-160&&rsrp<=-20?{rsrp}:null;
+}
+
 /* This firmware's NR code 11 was cross-checked with the original band getter
  * returning 100M. Other codes are learned only from this same vendor getter,
  * matching RAT and primary ARFCN. Do not borrow Qualcomm/other AT enums. */
@@ -53,7 +73,7 @@ function bandwidth(rat,code,maps) {
  if(code==null || code==255 || code==65535) return null;
  return maps?.[rat]?.[''+code] ?? null;
 }
-export function parse_ca(text, previous_maps) {
+export function parse_ca(text, previous_maps, decode_signal) {
  if(index(text??'','get all info success!')<0) return null;
  let blocks=[],current=null,band={},maps={nr:{'11':100},lte:{}};
  for(let rat in ['nr','lte']) for(let key,value in (previous_maps?.[rat]??{}))
@@ -105,8 +125,13 @@ export function parse_ca(text, previous_maps) {
    dl_mimo_code:metric(v.dl_mimo),ul_mimo_code:metric(v.ul_mimo),
    dl_modulation_code:metric(v.dl_modulation),ul_modulation_code:metric(v.ul_modulation)};
   let label=nr_scc_label(v.type);
-  let ssb=label!=null&&labels[label]==1?strongest_ssb(signals[label]):null;
-  if(ssb)c.ssb_signal=ssb;
+  if(label!=null&&labels[label]==1){
+   let native=signals.serving[label];
+   let measured=serving_measurement(native,decode_signal);
+   let ssb=strongest_ssb(signals.chains[label])??average_ssb(native);
+   if(measured)c.serving_signal=measured;
+   if(ssb)c.ssb_signal=ssb;
+  }
   seen[key]=c;push(carriers,c);
  }
  if(pcc_count!=1) return null;

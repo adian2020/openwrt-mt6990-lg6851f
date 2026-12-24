@@ -153,7 +153,7 @@ files[CONTROL_ACTIVE]='active';
 kick_radio_details(nr,120);
 delete files[CONTROL_ACTIVE];
 let file='/tmp/lg6851f-radio-request.json';
-files[file]=sprintf('%J',{status:'complete',radio_epoch:nr.radio_epoch,updated:time()-119});
+files[file]=sprintf('%J',{status:'complete',radio_epoch:nr.radio_epoch,updated:time()-110});
 kick_radio_details(nr,120);
 let delayed=length(jobs);
 files[file]=sprintf('%J',{status:'error',radio_epoch:nr.radio_epoch,updated:time()-31});
@@ -230,10 +230,10 @@ let duplicate=parse_ca(raw+'\nnr5g_sig_info: cc_type = NR SCC 1');
 let otherRx=parse_ca(replace(raw,'ssb_rsrp_rx1 = -108','ssb_rsrp_rx1 = -100'));
 let now=time(),previous={...ca,ts:now-300};
 let retained=parse_ca(replace(raw,'cc_type = NR SCC 1','cc_type = NR SCC 2'));
-retain_ca_ssb(retained,previous,now);
+retain_ca_signals(retained,previous,now);
 let firstPaint=current_cells({...retained,valid:1,age:0},[neighbor],null,null,{},false);
 let handover=parse_ca(replace(replace(raw,'cc_type = NR SCC 1','cc_type = NR SCC 2'),'scc_pci              = 112','scc_pci              = 113'));
-retain_ca_ssb(handover,previous,now);
+retain_ca_signals(handover,previous,now);
 printf('%J',{rows,exact,stale,missing,duplicate,otherRx,firstPaint,handover});
 ''')
         primary, secondary = result['rows']
@@ -254,6 +254,59 @@ printf('%J',{rows,exact,stale,missing,duplicate,otherRx,firstPaint,handover});
         self.assertEqual(result['firstPaint'][1]['rsrp'], -102)
         self.assertGreaterEqual(result['firstPaint'][1]['ssb_signal']['age'], 300)
         self.assertNotIn('ssb_signal', result['handover']['carriers'][1])
+
+    def test_nr_secondary_serving_measurement_decodes_device_indices(self):
+        result = self.run_radio(r'''
+let ca_raw=`get all info success!
+pcc_type             = NR PCC
+pcc_band             = 78
+pcc_pci              = 17
+pcc_arfcn            = 633984
+pcc_dl_bandwidth     = 11
+scc_type             = NR SCC 1"
+scc_band             = 78
+scc_pci              = 112
+scc_arfcn            = 627264
+scc_dl_bandwidth     = 11`;
+let nr_meas=`Cmd Index=27
+cc_type        = NR PCC
+serv_rsrp      = 61
+serv_rsrq      = 65
+ssb_snr_avg    = 17
+ssb_rsrp_avg   = -101
+serv_snr       = 93
+cc_type        = NR SCC 1
+serv_rsrp      = 55
+serv_rsrq      = 63
+ssb_snr_avg    = 1
+ssb_rsrp_avg   = -106
+serv_snr       = 58
+Cmd Index=1`;
+let raw=ca_raw+'\n'+nr_meas;
+let parsed=parse_ca(raw,null,sig_decode);
+let neighbor={rat:'nr',pci:113,arfcn:627264,rsrp:-103,rsrq:-11,sinr:10};
+let rows=current_cells({...parsed,valid:1,age:1},[neighbor],null,null,{},false);
+let invalid=replace(raw,'serv_rsrp      = 55','serv_rsrp      = 255');
+invalid=replace(replace(invalid,'serv_rsrq      = 63','serv_rsrq      = 255'),'serv_snr       = 58','serv_snr       = 65535');
+invalid=parse_ca(invalid,null,sig_decode);
+let unavailable=current_cells({...invalid,valid:1,age:1},[],null,null,{},false);
+let now=time(),cached=parse_ca(ca_raw,null,sig_decode);
+retain_ca_signals(cached,{...parsed,ts:now-300},now);
+let retained=current_cells({...cached,valid:1,age:0},[],null,null,{},false);
+printf('%J',{rows,retained,unavailable});
+''')
+        primary, secondary = result['rows']
+        self.assertIsNone(primary['rsrp'])
+        self.assertEqual((secondary['pci'], secondary['arfcn']), (112, 627264))
+        self.assertEqual((secondary['rsrp'], secondary['rsrq'], secondary['sinr']), (-101, -11.5, 6))
+        self.assertFalse(secondary['rsrp_from_ssb'])
+        self.assertEqual(secondary['ca_signal_ages'], {'rsrp': 1, 'rsrq': 1, 'sinr': 1})
+        self.assertEqual(result['unavailable'][1]['rsrp'], -106)
+        self.assertTrue(result['unavailable'][1]['rsrp_from_ssb'])
+        self.assertIsNone(result['unavailable'][1]['sinr'])
+        self.assertIsNone(result['unavailable'][1]['rsrq'])
+        self.assertEqual(result['retained'][1]['sinr'], 6)
+        self.assertGreaterEqual(result['retained'][1]['ca_signal_ages']['sinr'], 300)
 
     def test_bootstrap_prefills_only_bounded_same_session_bler(self):
         result = self.run_radio(r'''
