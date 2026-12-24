@@ -730,6 +730,22 @@ function reserve_ca() {
  if(!access(CA_PENDING)||!ca_ready())return false;
  ca_state('reading',null);return true;
 }
+function ca_cell_key(carrier) {
+ return carrier ? carrier.rat+':'+carrier.arfcn+':'+carrier.pci : null;
+}
+function retain_ca_ssb(snapshot, previous, stamp) {
+ let old=previous?.carriers??[];
+ let same_primary=ca_cell_key(snapshot.carriers[0])==ca_cell_key(old[0]);
+ for(let carrier in snapshot.carriers){
+  if(carrier.rat!='nr'||carrier.role!='scc')continue;
+  if(carrier.ssb_signal){carrier.ssb_signal.ts=stamp;continue;}
+  if(!same_primary)continue;
+  let match_cell=filter(old,row=>row.role=='scc'&&ca_cell_key(row)==ca_cell_key(carrier))[0];
+  let signal=match_cell?.ssb_signal,ts=signal?.ts??previous.ts;
+  if(signal&&ts!=null&&stamp>=ts&&stamp-ts<=NR_DISPLAY_MAX_AGE)
+   carrier.ssb_signal={...signal,ts};
+ }
+}
 function read_ca_in_batch(radio) {
  if(radio?.radio_context!=radio_cache_scope())return;
  let scope=cell_context().scope;
@@ -746,11 +762,14 @@ function read_ca_in_batch(radio) {
  }
  writefile(CA_ATTEMPT,''+(started?intval(started[1]):time()));
  unlink(CA_PENDING);unlink(CA_RETRY);
- let previous=loadjson(CA_CACHE),snapshot=rc==0?parse_ca(raw,previous?.radio_context==scope?previous.bandwidth_maps:null):null;
+ let previous=loadjson(CA_CACHE);
+ if(previous?.radio_context!=scope)previous=null;
+ let snapshot=rc==0?parse_ca(raw,previous?.bandwidth_maps):null;
  if(snapshot){
   let m=match(raw??'',/LG6851F_CA_CAPTURED_TS=([0-9]+)/),stamp=m?intval(m[1]):null;
   if(stamp!=null&&stamp<=time()&&time()-stamp<=30){
    if(scope!=cell_context().scope)return;
+   retain_ca_ssb(snapshot,previous,stamp);
    snapshot.ts=stamp;snapshot.radio_context=scope;storejson(CA_CACHE,CA_CACHE+'.new',snapshot);ca_state('ok',0);return;
   }
  }
@@ -1381,7 +1400,7 @@ function kick_ca() {
 // Active CA membership and primary serving identity are different concepts.
 // Measurements are joined by RAT + ARFCN + PCI, never by band alone.
 function current_cells(ca, measured, nr, lte, health, lte_only) {
- let result=[],seen={};
+ let result=[],seen={},now=time();
  let carriers=ca?.valid ? filter(ca.carriers, row => !lte_only || row.rat=='lte') : [];
  if(!length(carriers)) {
   for(let row in measured??[])if(row.serving&&(!lte_only||row.rat=='lte'))push(carriers,row);
@@ -1392,7 +1411,7 @@ function current_cells(ca, measured, nr, lte, health, lte_only) {
  }
  for(let carrier in carriers) {
   if(carrier.arfcn==null||carrier.pci==null)continue;
-  let key=carrier.rat+':'+carrier.arfcn+':'+carrier.pci;
+  let key=ca_cell_key(carrier);
   if(seen[key])continue;seen[key]=1;
   let sample=null;
   for(let row in measured??[])if(row.rat==carrier.rat&&row.arfcn==carrier.arfcn&&row.pci==carrier.pci){sample=row;break;}
@@ -1406,7 +1425,8 @@ function current_cells(ca, measured, nr, lte, health, lte_only) {
            health.family==carrier.rat)
     fallback=health.fast?.sig??null;
   }
-  let ssb=!primary&&ca?.valid&&ca.age!=null&&ca.age>=0&&ca.age<=SIGNAL_MAX_AGE?carrier.ssb_signal:null;
+  let signal=carrier.ssb_signal,age=signal?.ts!=null?now-signal.ts:ca?.age;
+  let ssb=!primary&&ca?.valid&&signal&&age!=null&&age>=0&&age<=NR_DISPLAY_MAX_AGE?{...signal,age}:null;
   let rsrp=sample?.rsrp??fallback?.rsrp??null;
   push(result,{...carrier,active:true,serving:primary,ssb_signal:ssb,
    rsrp:rsrp??ssb?.rsrp??null,rsrp_from_ssb:rsrp==null&&ssb!=null,
@@ -1787,8 +1807,17 @@ const methods = {
   for(let name in ['cell','prefill_cell'])
    for(let key in ['age','response_age'])
     if(frame[name]?.health?.[key]!=null)frame[name].health[key]+=delivery;
-  for(let name in ['cell','prefill_cell'])
-   if(frame[name]?.ca?.age!=null)frame[name].ca.age+=delivery;
+  for(let name in ['cell','prefill_cell']){
+   let cell=frame[name];
+   if(cell?.ca?.age!=null)cell.ca.age+=delivery;
+   for(let row in cell?.current_cells??[]){
+    if(row.ssb_signal?.age==null)continue;
+    row.ssb_signal.age+=delivery;
+    if(row.ssb_signal.age<=NR_DISPLAY_MAX_AGE)continue;
+    if(row.rsrp_from_ssb)row.rsrp=null;
+    row.ssb_signal=null;row.rsrp_from_ssb=false;
+   }
+  }
   frame.nr_bler=dashboard_bler(frame);
   return frame;
  }},

@@ -224,18 +224,24 @@ let neighbor={rat:'nr',pci:111,arfcn:627264,rsrp:-105,rsrq:-11.5,sinr:6.5};
 let matching={...neighbor,pci:112};
 let rows=current_cells(ca,[neighbor],null,null,{},false);
 let exact=current_cells(ca,[matching],null,null,{},false);
-let stale=current_cells({...ca,age:46},[neighbor],null,null,{},false);
+let stale=current_cells({...ca,age:901},[neighbor],null,null,{},false);
 let missing=parse_ca(replace(raw,'cc_type = NR SCC 1','cc_type = NR SCC 2'));
 let duplicate=parse_ca(raw+'\nnr5g_sig_info: cc_type = NR SCC 1');
 let otherRx=parse_ca(replace(raw,'ssb_rsrp_rx1 = -108','ssb_rsrp_rx1 = -100'));
-printf('%J',{rows,exact,stale,missing,duplicate,otherRx});
+let now=time(),previous={...ca,ts:now-300};
+let retained=parse_ca(replace(raw,'cc_type = NR SCC 1','cc_type = NR SCC 2'));
+retain_ca_ssb(retained,previous,now);
+let firstPaint=current_cells({...retained,valid:1,age:0},[neighbor],null,null,{},false);
+let handover=parse_ca(replace(replace(raw,'cc_type = NR SCC 1','cc_type = NR SCC 2'),'scc_pci              = 112','scc_pci              = 113'));
+retain_ca_ssb(handover,previous,now);
+printf('%J',{rows,exact,stale,missing,duplicate,otherRx,firstPaint,handover});
 ''')
         primary, secondary = result['rows']
         self.assertIsNone(primary['ssb_signal'])
         self.assertEqual((secondary['pci'], secondary['arfcn']), (112, 627264))
         self.assertEqual(secondary['rsrp'], -102)
         self.assertTrue(secondary['rsrp_from_ssb'])
-        self.assertEqual(secondary['ssb_signal'], {'rx': 0, 'rsrp': -102, 'snr': 4})
+        self.assertEqual(secondary['ssb_signal'], {'rx': 0, 'rsrp': -102, 'snr': 4, 'age': 1})
         self.assertIsNone(secondary['sinr'])
         self.assertIsNone(secondary['rsrq'])
         self.assertEqual((result['exact'][1]['rsrp'], result['exact'][1]['sinr']), (-105, 6.5))
@@ -245,6 +251,9 @@ printf('%J',{rows,exact,stale,missing,duplicate,otherRx});
         for absent in ('missing', 'duplicate'):
             self.assertNotIn('ssb_signal', result[absent]['carriers'][1])
         self.assertEqual(result['otherRx']['carriers'][1]['ssb_signal'], {'rx': 1, 'rsrp': -100, 'snr': -2})
+        self.assertEqual(result['firstPaint'][1]['rsrp'], -102)
+        self.assertGreaterEqual(result['firstPaint'][1]['ssb_signal']['age'], 300)
+        self.assertNotIn('ssb_signal', result['handover']['carriers'][1])
 
     def test_bootstrap_prefills_only_bounded_same_session_bler(self):
         result = self.run_radio(r'''

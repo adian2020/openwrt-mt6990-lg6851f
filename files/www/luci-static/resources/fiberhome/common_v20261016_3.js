@@ -442,13 +442,15 @@ function currentCellRows(rows) {
 		return '<tr><td colspan="6" style="color:var(--fhd-muted,var(--fhd-muted,#777))">' + esc('暂无服务小区测量数据') + '</td></tr>';
 	return rows.map(function(n) {
 		var level = qLevel(n.rsrp, n.rsrq, n.sinr);
+		var retained = n.rsrp_from_ssb && n.ssb_signal?.age > 45;
 		return '<tr><td>' + (n.rat == 'nr' ? 'NR n' + esc(n.band) : 'LTE B' + esc(n.band)) +
 			(n.serving ? ' ★' : '') + '</td>' +
 			'<td>' + esc(n.pci != null ? n.pci : '--') + '</td>' +
 			'<td>' + esc(n.arfcn != null ? n.arfcn : '--') + '</td>' +
-			'<td style="color:' + qCol(level) + '"' + (n.rsrp_from_ssb ? ' title="SSB RSRP"' : '') + '>' + (n.rsrp != null ? n.rsrp.toFixed(1) : '--') + '</td>' +
+			'<td style="color:' + qCol(level) + '"' + (n.rsrp_from_ssb ? ' title="SSB RSRP"' : '') + '>' +
+			(n.rsrp != null ? n.rsrp.toFixed(1) : '--') + (retained ? ' <small>上次</small>' : '') + '</td>' +
 			'<td>' + (n.rsrq != null ? n.rsrq.toFixed(1) : '--') + '</td>' +
-			'<td>' + (n.sinr != null ? n.sinr.toFixed(1) : n.ssb_signal?.snr != null ? 'SNR ' + esc(n.ssb_signal.snr) : '--') + '</td></tr>';
+			'<td>' + (n.sinr != null ? n.sinr.toFixed(1) : '--') + '</td></tr>';
 	}).join('');
 }
 

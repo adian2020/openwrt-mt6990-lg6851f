@@ -177,21 +177,21 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
    assert.equal(await currentCells.locator('h3').textContent(),'当前小区');
    assert.equal(await currentCells.locator('button').count(),0);
    assert.equal(await page.getByRole('button',{name:'读取无线参数',exact:true}).count(),0);
-   assert.deepEqual(await currentCells.locator('th').allTextContents(),['制式/频段','PCI','频点','RSRP','RSRQ','SINR / SNR']);
+   assert.deepEqual(await currentCells.locator('th').allTextContents(),['制式/频段','PCI','频点','RSRP','RSRQ','SINR']);
    assert.equal(await cellRows.innerHTML(),await page.evaluate(()=>originalRows(stock.cell)));
    assert.deepEqual(await cellRows.locator('tr').first().locator('td').allTextContents(),['NR n78 ★','17','633984','-91.5','-10.0','19.5']);
    assert.deepEqual(await cellRows.locator('tr td:first-child').allTextContents(),['NR n78 ★','NR n78']);
    if(width===360&&!dark){
     await page.evaluate(()=>{
      window.stock=structuredClone(originalStock);
-     Object.assign(stock.cell.current_cells[1],{pci:112,rsrp:-102,rsrp_from_ssb:true,ssb_signal:{rx:0,rsrp:-102,snr:4}});
+     Object.assign(stock.cell.current_cells[1],{pci:112,rsrp:-102,rsrp_from_ssb:true,ssb_signal:{rx:0,rsrp:-102,snr:4,age:300}});
      vm.paintSnapshot(stock);
      document.querySelector('main').append(cellStatus.render([stock,{raw:''}]));
      cellStatus.unload();
     });
-    assert.deepEqual(await cellRows.locator('tr').nth(1).locator('td').allTextContents(),['NR n78','112','627264','-102.0','--','SNR 4']);
+    assert.deepEqual(await cellRows.locator('tr').nth(1).locator('td').allTextContents(),['NR n78','112','627264','-102.0 上次','--','--']);
     const statusRow=page.locator('#lg-cells tr').nth(1);
-    assert.deepEqual(await statusRow.locator('td').allTextContents(),['NR · n78','112','627264','-102','--','SNR 4']);
+    assert.deepEqual(await statusRow.locator('td').allTextContents(),['NR · n78','112','627264','-102 上次','--','--']);
     assert.equal(await statusRow.locator('td').nth(3).getAttribute('title'),'SSB RSRP');
     assert.equal(await page.locator('#lg-neighbors').locator('..').locator('th').last().textContent(),'SINR');
     await page.evaluate(()=>{cellStatus.root.remove();window.stock=originalStock;vm.paintSnapshot(stock);});
