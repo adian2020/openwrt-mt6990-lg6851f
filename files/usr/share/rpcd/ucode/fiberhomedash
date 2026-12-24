@@ -599,17 +599,19 @@ function fast_radio() {
  let lte_only=lte_only_mode();
  let family = !lte_only && metrics?.nr?.rsrp != null ? 'nr' : metrics?.lte?.rsrp != null ? 'lte' : null;
  let preferred = lte_only ? 'lte' : (family ?? (index(state.RAT ?? '', '5G') >= 0 ? 'nr' : 'lte'));
- let reg = registration(preferred);
+ let primary = registration(preferred), reg = primary, alternate = null;
  // C5GREG may be unregistered on NSA even with an active LTE anchor.
- // Without a usable CESQ, the cached vendor RAT is only a query hint.
+ // Only a positive reply from the other domain proves registration there.
+ // In particular, EPS=0 cannot replace a missing 5GS reply on an NR link.
  if (!lte_only && !is_registered(reg.stat) && (preferred == 'nr' || family == null) && !access(CONTROL_ACTIVE)) {
-  let other = registration(preferred == 'nr' ? 'lte' : 'nr');
-  if (is_registered(other.stat) || reg.stat == null) reg = other;
+  alternate = registration(preferred == 'nr' ? 'lte' : 'nr');
+  if (is_registered(alternate.stat)) reg = alternate;
  }
- let sig = family ? metrics[family] : null, responded = metrics != null || reg.responded;
+ let sig = family ? metrics[family] : null, responded = metrics != null || primary.responded || alternate?.responded;
  return { ts: time(), response_ts: responded ? time() : null, radio_context: scope,
           signal_ts: sig != null ? signal_ts : null, reg_ts: reg.stat != null ? reg.ts : null,
           ok: responded ? 1 : 0, signal_ok: sig != null ? 1 : 0, reg: reg.stat, reg_rat: reg.rat,
+          registration_queries:{primary,alternate},
           family: family ?? (is_registered(reg.stat) ? reg.rat : null), sig,
           retained: 0, tput: null };
 }
@@ -1364,7 +1366,7 @@ function modem_health(state,fast,serving,serving_ts) {
  return {alive:alive?1:0,registered:registered?1:0,signal_valid:valid?1:0,age:age,response_age:response_age,
   retained:source?.retained?1:0,stale:valid&&age>35?1:0,delayed:valid&&age>35?1:0,source:kind,reg:reg,fast:source,
   registration_readings:{selected:reg_source,at_stat:freg,at_rat:fast?.reg_rat,at_age:freg_age,
-   vendor_stat:vreg,vendor_age:vreg_age},
+   vendor_stat:vreg,vendor_age:vreg_age,at_queries:fast?.registration_queries},
   family:family,reg_rat:reg==freg?fast?.reg_rat:null,
   reason:off?'radio_off':!alive?'no_response':reg==null||reg==4?'registration_unavailable':!registered?'not_registered':age==null||age>limit?'stale_signal':!valid?'signal_unavailable':null};
 }

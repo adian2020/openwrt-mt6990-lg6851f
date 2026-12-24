@@ -37,7 +37,7 @@ const wanOnline=wan=>wan?.up===true||wan?.up===1;
 
 function pendingRegistrationCell(stock, previous, now){
  const cell=stock.cell, last=previous?.cell, info=stock.status.info, wan=info?.wan;
- if(!last||cell?.error!=='not_registered'||cell.reg?.stat!==0||cell.cfun!==1||!wanOnline(wan)||
+ if(!last||cell?.error!=='not_registered'||cell.reg?.stat!==0||(cell.cfun!=null&&cell.cfun!==1)||!wanOnline(wan)||
     !stock.boot_id||stock.boot_id!==previous.bootId||!cell.radio_epoch||cell.radio_epoch!==last.radio_epoch)return null;
  const oldAct=last.operator?.act??last.reg?.act, act=cell.operator?.act??cell.reg?.act;
  const before=previous.wan;

@@ -291,7 +291,7 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
     assert.equal(await page.locator('#mud-bler').textContent(),'0 / 0');
     await page.evaluate(async()=>{
      window.registrationGap=structuredClone(logStock);
-     registrationGap.cell={...registrationGap.cell,cfun:1,reg:{act:11,stat:0},error:'not_registered',
+     registrationGap.cell={...registrationGap.cell,cfun:null,reg:{act:11,stat:0},error:'not_registered',
       health:{alive:true,registered:false,signal_valid:false,source:'vendor-status',reason:'not_registered'},
       nr:null,current_cells:[],sig:{},ca:{valid:false,reason:'offline'},qos:null};
      window.stock=registrationGap;
@@ -304,13 +304,14 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
      ['0 / 0','200 MHz','8','512 Mbps / 102.4 Mbps']);
     await page.evaluate(async()=>{window.stock=structuredClone(logStock);await vm.sample(true);});
     assert.equal(await page.locator('#mud-reg').textContent(),'已注册');
-    for(const stop of ['timeout','wan_down','radio_off','radio_epoch_changed','bearer_restarted']){
+    for(const stop of ['timeout','wan_down','radio_off','rf_disabled','radio_epoch_changed','bearer_restarted']){
      await page.evaluate(async why=>{
       window.stock=structuredClone(logStock);await vm.sample(true);
       window.stock=structuredClone(registrationGap);
       if(why==='timeout')vm.lastRegistered.at-=31000;
       if(why==='wan_down')stock.status.info.wan.up=0;
       if(why==='radio_off'){stock.cell.cfun=0;stock.cell.error='radio_off';}
+      if(why==='rf_disabled')stock.cell.cfun=4;
       if(why==='radio_epoch_changed')stock.cell.radio_epoch='changed-session';
       if(why==='bearer_restarted')stock.status.info.wan.uptime=1;
       await vm.sample(true);
@@ -348,32 +349,54 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
     await page.evaluate(async()=>{
      stock.cell={radio_epoch:'new-radio-epoch',reg:{act:11,stat:1},health:{registered:true,alive:true,signal_valid:false,
       age:46,reason:'stale_signal'},error:'stale_signal',sig:{},current_cells:[],
+      registration_readings:{selected:'vendor',at_stat:1,at_rat:'nr',at_age:29,vendor_stat:1,vendor_age:26,
+       at_queries:{primary:{rat:'nr',stat:null,responded:false},alternate:{rat:'lte',stat:0,responded:true}}},
       measurement:{state:'scope_changed',age:null,attempt_age:null}};
      await vm.sample(true);
-     await vm.sample(true);
     });
-    assert.equal(await page.getByRole('button',{name:'开启自动抓取',exact:true}).getAttribute('aria-pressed'),'false');
-    assert.equal(await page.locator('#mud-log-status').textContent(),'已保存缺值日志 · 已自动暂停');
+    assert.equal(await page.getByRole('button',{name:'停止自动抓取',exact:true}).getAttribute('aria-pressed'),'true');
+    assert.equal(await page.locator('#mud-log-status').textContent(),'已检测到缺值 · 继续抓取直到数值恢复');
+    assert(await page.getByRole('button',{name:'下载日志',exact:true}).isEnabled());
     assert.equal(await page.locator('#mud-rsrp').textContent(),'未获取');
     assert.equal(await cellRows.textContent(),'暂无服务小区测量数据');
-    await page.evaluate(async()=>{window.stock=logStock;await vm.sample(true);});
     await page.evaluate(async()=>{
+     vm.unload();document.querySelector('main').replaceChildren(vm.render(await vm.load()));
+     if(vm.diagnostics.outage?.type!=='missing')throw Error('The active capture was lost on reload');
+     await vm.sample(true);
+     window.stock=structuredClone(logStock);
+     vm.details={...logDetails,radio_details:{...logDetails.radio_details,
+      parsed:{bler:{nr:{dl_raw:0,ul_raw:null}}}}};
+     await vm.sample(true);
+    });
+    assert.equal(await page.getByRole('button',{name:'停止自动抓取',exact:true}).getAttribute('aria-pressed'),'true');
+    assert.match(await page.locator('#mud-rsrp').textContent(),/-93/);
+    assert.match(await page.locator('#mud-bler').textContent(),/^0 \/ 未获取$/);
+    await page.evaluate(async()=>{
+     vm.details=logDetails;
+     await vm.sample(true);
+     await vm.sample(true);
      vm.unload();document.querySelector('main').replaceChildren(vm.render(await vm.load()));
     });
     assert.equal(await page.getByRole('button',{name:'开启自动抓取',exact:true}).getAttribute('aria-pressed'),'false');
-    assert.equal(await page.locator('#mud-log-status').textContent(),'已保存缺值日志 · 已自动暂停');
+    assert.equal(await page.locator('#mud-log-status').textContent(),'数值已恢复 · 日志已保存 · 已自动暂停');
     const downloadPromise=page.waitForEvent('download');
     await page.getByRole('button',{name:'下载日志',exact:true}).click();
     const download=await downloadPromise;
     assert.match(download.suggestedFilename(),/^LG6851F-状态看板-.*\.json$/);
     const logText=fs.readFileSync(await download.path(),'utf8'),log=JSON.parse(logText);
-    assert.deepEqual(log.events.map(e=>e.type),['missing']);
+    assert.equal(log.events[0].type,'missing');
+    assert(log.events.slice(1,-1).every(e=>e.type==='pending'));
+    assert.equal(log.events.at(-1).type,'recovered');
+    assert.deepEqual(log.events.at(-1).sample.missing,{});
+    assert.deepEqual(log.events.at(-2).sample.missing.nr_bler.directions,['ul']);
     const outage=log.events[0];
     assert.equal(outage.before.inputs.signal.rsrp,-93);
     assert.equal(outage.before.radio.nr.band,78);
     assert.equal(outage.before.inputs.pcc_modulation_codes.ul,4);
     assert.equal(outage.sample.missing.rsrp.reason,'信号样本已过期');
     assert.equal(outage.sample.radio.measurement.state,'scope_changed');
+    assert.deepEqual(outage.sample.radio.registration_readings.at.primary,{rat:'nr',code:null,replied:false});
+    assert.deepEqual(outage.sample.radio.registration_readings.at.alternate,{rat:'lte',code:0,replied:true});
     assert.equal(outage.sample.display_cache.clear_reason,'radio_epoch_changed');
     assert.deepEqual(outage.sample.missing.nr_bler.directions,['dl','ul']);
     assert.deepEqual(Object.keys(outage.sample.missing).sort(),[
@@ -387,12 +410,18 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
      vm.details={...logDetails,radio_details:{...logDetails.radio_details,
       parsed:{bler:{nr:{dl_raw:0,ul_raw:null}}}}};
      await vm.sample(true);
+     for(let i=0;i<85;i++)vm.recordDiagnostics('snapshot');
     });
-    assert.equal(await page.getByRole('button',{name:'开启自动抓取',exact:true}).getAttribute('aria-pressed'),'false');
+    assert.equal(await page.getByRole('button',{name:'停止自动抓取',exact:true}).getAttribute('aria-pressed'),'true');
     const stored=await page.evaluate(()=>JSON.parse(sessionStorage.getItem('lg6851f.dashboard.diagnostics.v1')));
-    assert.equal(stored.enabled,false);
-    assert.equal(stored.events.length,2);
-    assert.deepEqual(stored.events[1].sample.missing.nr_bler.directions,['ul']);
+    assert.equal(stored.enabled,true);
+    assert.equal(stored.events.length,80);
+    assert(stored.dropped>0);
+    assert.equal(stored.events[0].type,'missing');
+    assert.deepEqual(stored.events[0].sample.missing.nr_bler.directions,['ul']);
+    assert.equal(stored.events.at(-1).type,'pending');
+    await page.getByRole('button',{name:'停止自动抓取',exact:true}).click();
+    assert(await page.getByRole('button',{name:'下载日志',exact:true}).isEnabled());
     await page.evaluate(()=>vm.unload());
    }
    assert.deepEqual(errors,[]);await page.close();

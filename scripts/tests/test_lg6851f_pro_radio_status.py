@@ -94,6 +94,34 @@ printf('%J', {commands,sample});
         self.assertEqual(result["sample"]["reg"], 5)
         self.assertEqual(result["sample"]["sig"]["rsrp"], -96)
 
+    def test_lte_fallback_cannot_clear_nr_registration(self):
+        result = self.run_radio(r'''
+let now=time();
+files[STATE]=sprintf('RAT=5G\nREGISTRATION=HOME\nREGISTRATION_TS=%d\nUPDATED=%d\n',now-26,now);
+let prior={radio_context:radio_cache_scope(),ts:now-29,reg:1,reg_ts:now-29,reg_rat:'nr',
+ family:'nr',signal_ok:1,signal_ts:now-29,sig:{rsrp:-94,rsrq:-10.5,sinr:24.5},response_ts:now-29,
+ tput:{dl_mcs:2,ul_mcs:4}};
+files[FAST_CACHE]=sprintf('%J',prior);
+let serving={serving:true,rat:'nr',band:78,pci:17,arfcn:633984,rsrp:-94};
+files[CACHE]=sprintf('%J',{radio_context:cell_context().scope,ecell:[serving],ecell_ts:now-50});
+let sample=fast_radio(), observed={reg:sample.reg,ok:sample.ok};
+remember_radio(sample);
+printf('%J',{commands,observed,cell:build_cell()});
+''', {"AT+CEREG?": "+CEREG: 2,0"})
+        self.assertEqual(result["commands"], ["AT+CESQ", "AT+C5GREG?", "AT+CEREG?"])
+        self.assertEqual(result["observed"], {"reg": None, "ok": 1})
+        cell = result["cell"]
+        self.assertEqual(cell["reg"]["act"], 11)
+        self.assertEqual(cell["health"]["registered"], 1)
+        self.assertEqual(cell["sig"]["rsrp"], -94)
+        self.assertEqual([row["pci"] for row in cell["current_cells"]], [17])
+        readings = cell["registration_readings"]
+        self.assertEqual((readings["selected"], readings["at_stat"], readings["vendor_stat"]), ("vendor", 1, 1))
+        primary = readings["at_queries"]["primary"]
+        alternate = readings["at_queries"]["alternate"]
+        self.assertEqual((primary["rat"], primary["stat"], primary["responded"]), ("nr", None, False))
+        self.assertEqual((alternate["rat"], alternate["stat"], alternate["responded"]), ("lte", 0, True))
+
     def test_cell_reports_the_registration_sources_when_they_disagree(self):
         result = self.run_radio(r'''
 let now=time();

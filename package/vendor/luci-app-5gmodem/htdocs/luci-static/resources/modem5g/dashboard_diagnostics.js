@@ -21,6 +21,8 @@ const seconds = ms => Math.max(0, Math.round(ms / 1000));
 const absent = value => !value?.trim() || /^(?:--|未获取)$/.test(value.trim());
 const pair = row => ({ dl: number(row?.dl_mcs), ul: number(row?.ul_mcs) });
 const firmwareRevision = value => typeof value === 'string' ? value.match(/\br\d+-[a-f0-9]{7,16}\b/i)?.[0] ?? null : null;
+const atQuery = query => query ? { rat: pick(query.rat, ['nr', 'lte']), code: number(query.stat),
+ replied: flag(query.responded) } : null;
 
 function cellId(row) {
  return row ? { rat: pick(row.rat, ['nr', 'lte']),
@@ -47,7 +49,8 @@ function readSummary(cell) {
   act: number(cell?.operator?.act ?? cell?.reg?.act), registration: number(cell?.reg?.stat), cfun: number(cell?.cfun),
   registration_readings: { selected: pick(registration?.selected, ['at', 'vendor']),
    at: { code: number(registration?.at_stat), rat: pick(registration?.at_rat, ['nr', 'lte']),
-    age_s: number(registration?.at_age) },
+    age_s: number(registration?.at_age), primary: atQuery(registration?.at_queries?.primary),
+    alternate: atQuery(registration?.at_queries?.alternate) },
    vendor: { code: number(registration?.vendor_stat), age_s: number(registration?.vendor_age) } },
   nr: cellId(cell?.nr && { ...cell.nr, rat: 'nr' }),
   lte: cellId(cell?.lte && { ...cell.lte, rat: 'lte' }),
@@ -124,6 +127,7 @@ function Capture(root) {
  this.events = [];
  this.dropped = 0;
  this.enabled = false;
+ this.outage = null;
  this.pausedAfterCapture = false;
  this.savedInTab = true;
  this.lastSample = null;
@@ -134,6 +138,10 @@ function Capture(root) {
    this.dropped = saved.dropped || 0;
    this.enabled = saved.enabled === true;
    this.pausedAfterCapture = !this.enabled && saved.paused_after_capture === true;
+   if (this.enabled && saved.waiting_for_recovery === true) {
+    this.outage = this.events.findLast(event => event.type === 'missing') ?? null;
+    if (this.outage) this.lastSample = this.events.at(-1)?.sample ?? null;
+   }
   }
  } catch (error) { /* Storage can be disabled by the browser. */ }
  this.toggle = root.querySelector('#mud-log-toggle');
@@ -147,22 +155,26 @@ Capture.prototype.updateControls = function() {
  this.toggle.textContent = this.enabled ? '停止自动抓取' : '开启自动抓取';
  this.toggle.setAttribute('aria-pressed', String(this.enabled));
  this.download.disabled = this.events.length === 0;
- if (this.enabled) this.status.textContent = '抓取中 · 首次缺值后自动暂停';
- else if (this.pausedAfterCapture) this.status.textContent = this.savedInTab ?
-  '已保存缺值日志 · 已自动暂停' : '已自动暂停 · 请先下载日志';
+ if (this.enabled) this.status.textContent = this.outage ? '已检测到缺值 · 继续抓取直到数值恢复' : '抓取中 · 等待出现缺值';
+ else if (this.pausedAfterCapture) {
+  const recovered = this.events.at(-1)?.type === 'recovered';
+  this.status.textContent = !this.savedInTab ? '已自动暂停 · 请先下载日志' :
+   recovered ? '数值已恢复 · 日志已保存 · 已自动暂停' : '已保存缺值日志 · 已自动暂停';
+ }
  else this.status.textContent = this.events.length ? `已停止 · 保留 ${this.events.length} 条` : '未开启';
 };
 
 Capture.prototype.persist = function() {
  try {
   sessionStorage.setItem(KEY, JSON.stringify({ schema: 1, enabled: this.enabled, events: this.events,
-   dropped: this.dropped, paused_after_capture: this.pausedAfterCapture }));
+   dropped: this.dropped, paused_after_capture: this.pausedAfterCapture, waiting_for_recovery: this.outage != null }));
   this.savedInTab = true;
  } catch (error) { this.savedInTab = false; /* Keep the in-memory log available to download. */ }
 };
 
 Capture.prototype.toggleCapture = function() {
  this.enabled = !this.enabled;
+ this.outage = null;
  this.pausedAfterCapture = false;
  this.lastSample = null;
  this.persist();
@@ -218,11 +230,27 @@ Capture.prototype.observe = function({ trigger, rawCell, cell, report, request, 
    pending: ['rsrp','metric-chips','neigh','radio-metrics','bler','bw','qci','ambr'].filter(id => display?.pending?.[id]) }
  };
  this.lastSample = snapshot;
- if (!Object.keys(missing).length) return;
- this.events.push({ type: 'missing', before, sample: snapshot });
- if (this.events.length > LIMIT) { this.events.shift(); this.dropped++; }
- this.enabled = false;
- this.pausedAfterCapture = true;
+ const hasMissing = Object.keys(missing).length > 0;
+ if (!this.outage && !hasMissing) return;
+ // A cache-only render must not finish the capture after an RPC interruption.
+ const recovered = !hasMissing && rpc.snapshot.state === 'ok' && radio.signal_valid === true &&
+  !cell?.display_only && !cell?.registration_pending;
+ if (!this.outage) {
+  this.outage = { type: 'missing', before, sample: snapshot };
+  this.events.push(this.outage);
+ } else {
+  this.events.push({ type: recovered ? 'recovered' : 'pending', sample: snapshot });
+ }
+ if (this.events.length > LIMIT) {
+  // Keep the first failure along with the newest samples of this outage.
+  this.events.splice(this.events[0] === this.outage ? 1 : 0, 1);
+  this.dropped++;
+ }
+ if (recovered) {
+  this.outage = null;
+  this.enabled = false;
+  this.pausedAfterCapture = true;
+ }
  this.persist();
  this.updateControls();
 };
