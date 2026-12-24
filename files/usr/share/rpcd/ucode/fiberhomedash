@@ -35,6 +35,7 @@ const CA_STATUS='/tmp/lg6851f-ca.status.json';
 const CACHE_NEW = '/tmp/fiberhomedash.cache.json.new';
 const SIGNAL_MAX_AGE = 45;
 const CELL_MAX_AGE = 120;
+const NR_DISPLAY_MAX_AGE = 900;
 const AT_GUARD = '/tmp/fiberhomedash.at-guard.lock';
 const FAST_CACHE = '/tmp/fiberhomedash.fast.json';
 const LOCK = '/tmp/fiberhomedash.collect.lock';
@@ -1668,6 +1669,20 @@ function dashboard_frame(live,cfg) {
   wireless:wireless_peek(),poll_ms:2000};
 }
 
+function dashboard_bler(frame) {
+ let cell=frame.cell,act=cell?.reg?.act;
+ if(!cell?.health?.registered||cell.cfun===0||!cell.radio_epoch||index([11,13,18,19],act)<0)return null;
+ let report=loadjson('/tmp/lg6851f-modem-radio-details.json');
+ if(!frame.boot_id||report?.boot_id!=frame.boot_id||report.radio_epoch!=cell.radio_epoch)return null;
+ let stamp=num(report.bler_updated),age=stamp==null?null:time()-stamp;
+ if(age==null||age<0||age>NR_DISPLAY_MAX_AGE)return null;
+ let nr=report.parsed?.bler?.nr,dl=num(nr?.dl_raw),ul=num(nr?.ul_raw);
+ if(dl<0)dl=null;
+ if(ul<0)ul=null;
+ if(dl==null&&ul==null)return null;
+ return {radio_epoch:cell.radio_epoch,updated:stamp,age,dl_raw:dl,ul_raw:ul};
+}
+
 function kick_radio_details(cell, uptime) {
  if(!cell?.health?.registered||cell.cfun===0||cell.reg?.act==7||!cell.nr?.band||
     !cell.radio_epoch||uptime<90||access(CONTROL_ACTIVE))return;
@@ -1769,6 +1784,9 @@ const methods = {
   for(let name in ['cell','prefill_cell'])
    for(let key in ['age','response_age'])
     if(frame[name]?.health?.[key]!=null)frame[name].health[key]+=delivery;
+  for(let name in ['cell','prefill_cell'])
+   if(frame[name]?.ca?.age!=null)frame[name].ca.age+=delivery;
+  frame.nr_bler=dashboard_bler(frame);
   return frame;
  }},
  refresh_signal:{call:function(){

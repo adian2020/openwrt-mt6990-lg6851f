@@ -452,6 +452,36 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
     assert(Number.isFinite(rpcRecovery.failed.snapshot.lastOk));
     assert.deepEqual(rpcRecovery.failed.details.error,{kind:'http',code:503});
     assert.equal(rpcRecovery.requests,1,'the first successful details call retries the snapshot during backoff');
+    await page.waitForFunction(()=>!vm.sampling);
+    await page.evaluate(async()=>{
+     vm.unload();localStorage.clear();sessionStorage.clear();window.detailsReply=null;
+     window.stock=structuredClone(logStock);
+     stock.cell.nr=null;stock.cell.ca.age=302;
+     Object.assign(stock.cell.ca.carriers[0],{dl_mcs:0,ul_mcs:2});
+     stock.nr_bler={radio_epoch:stock.cell.radio_epoch,updated:100,age:301,dl_raw:0,ul_raw:16};
+     document.querySelector('main').replaceChildren(vm.render(await vm.load()));
+    });
+    assert.match(await nrMetrics.textContent(),/调制方式 下\/上QPSK \/ QPSK/);
+    assert.match(await nrMetrics.textContent(),/MCS 下\/上0 \/ 2/);
+    assert.equal(await page.locator('#mud-bler').textContent(),'0 / 16');
+    assert.match(await page.locator('#mud-nr-sample-note').textContent(),/NR PCC 上次采样 5 分钟前 · NR BLER 上次采样 5 分钟前/);
+    await page.evaluate(async()=>{
+     const previous=stock.nr_bler;
+     window.stock=structuredClone(logStock);
+     Object.assign(stock.cell.ca.carriers[0],{dl_mcs:1,ul_mcs:3});
+     stock.nr_bler={...previous,updated:400,age:1,ul_raw:14};
+     await vm.sample(true);
+    });
+    assert.match(await nrMetrics.textContent(),/MCS 下\/上1 \/ 3/);
+    assert.equal(await page.locator('#mud-bler').textContent(),'0 / 14');
+    assert(await page.locator('#mud-nr-sample-note').isHidden());
+    await page.evaluate(async()=>{
+     vm.unload();localStorage.clear();
+     stock.cell.nr=null;stock.cell.ca.age=901;stock.nr_bler.radio_epoch='other-session';
+     document.querySelector('main').replaceChildren(vm.render(await vm.load()));
+    });
+    assert.doesNotMatch(await nrMetrics.textContent(),/QPSK/);
+    assert.equal(await page.locator('#mud-bler').textContent(),'未获取');
     await page.evaluate(()=>vm.unload());
    }
    assert.deepEqual(errors,[]);await page.close();

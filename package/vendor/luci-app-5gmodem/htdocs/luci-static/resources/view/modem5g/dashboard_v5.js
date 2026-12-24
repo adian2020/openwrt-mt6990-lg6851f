@@ -13,10 +13,11 @@
 'require lg6851f.wireless_v20261023_53 as sharedWireless';
 'require lg6851f.dashboard_cache_v20261022_44 as displayStore';
 // 布局取自 MU300（MIT），数据与控制只接 MT6990 既有接口。
+const NR_DISPLAY_MAX_AGE=15*60;
 const displayOptions={
  key:'lg6851f.dashboard.mud.display.v1',prefix:'mud-',preserveClass:true,
  prefillRadio:'rat bars op rsrp metric-chips cellline radio-metrics bw qci ambr reg roaming bler'.split(' '),
- radioRetainMs:15*60*1000,
+ radioRetainMs:NR_DISPLAY_MAX_AGE*1000,
  ids:{freqs:'mud-cpu-freq'},
  legacy:'rat bars op rsrp metric-chips cellline radio-metrics lteanchor bw qci ambr reg ip apn sess dns lanip leases wleases carr plmn host uptime temps cpu cpu-bar ram ram-bar ram-sub disk disk-bar model fwos modem fwmodel fw wenc whid wcountry wcl clist imei imsi iccid'.split(' '),
  missing:(id,value)=>/^(?:未获取|未取得状态|正在注册|正在更新|正在读取无线客户端…|小区数据更新中)(?: \/ 未获取)?$/.test(value)
@@ -54,18 +55,38 @@ function pendingRegistrationCell(stock, previous, now){
   health:{...last.health,age,retained:1,stale:1,delayed:1}};
 }
 
+function nrRegistered(cell){
+ const act=cell?.operator?.act??cell?.reg?.act;
+ return !!cell?.health?.registered&&cell.cfun!==0&&([11,13,18,19].includes(act)||(act==null&&cell.nr?.serving));
+}
+const withinAge=(age,limit)=>Number.isFinite(age)&&age>=0&&age<=limit;
+
 function activeNrPcc(cell,report){
+ if(!nrRegistered(cell))return null;
  const nr=cell?.nr;
- if(!nr?.serving)return null;
- const matches=row=>row?.rat==='nr'&&row.arfcn===nr.arfcn&&row.pci===nr.pci;
- const native=cell.ca?.valid&&cell.ca.age>=0&&cell.ca.age<=60
+ const matches=row=>row?.rat==='nr'&&(!nr?.serving||(row.arfcn===nr.arfcn&&row.pci===nr.pci));
+ const age=cell.ca?.age;
+ const native=cell.ca?.valid&&withinAge(age,NR_DISPLAY_MAX_AGE)
   ?cell.ca.carriers?.find(r=>r.role==='pcc'&&matches(r)):null;
  const sampled=!report?.stale?report?.parsed?.carriers?.find(r=>r.type==='NR PCC'&&matches(r)):null;
+ const fresh=withinAge(age,60)?native:null;
+ const retained=!fresh&&!sampled&&nr?.dl_mcs==null&&nr?.ul_mcs==null?native:null;
+ if(!fresh&&!sampled&&!retained)return null;
  return {
-  dl_mcs:native?.dl_mcs??sampled?.dl_mcs,ul_mcs:native?.ul_mcs??sampled?.ul_mcs,
-  dl_modulation_code:native?.dl_modulation_code??sampled?.dl_modulation_code,
-  ul_modulation_code:native?.ul_modulation_code??sampled?.ul_modulation_code
+  dl_mcs:fresh?.dl_mcs??sampled?.dl_mcs??retained?.dl_mcs,ul_mcs:fresh?.ul_mcs??sampled?.ul_mcs??retained?.ul_mcs,
+  dl_modulation_code:fresh?.dl_modulation_code??sampled?.dl_modulation_code??retained?.dl_modulation_code,
+  ul_modulation_code:fresh?.ul_modulation_code??sampled?.ul_modulation_code??retained?.ul_modulation_code,
+  retained_age:retained?age:null
  };
+}
+
+function activeNrBler(cell,report,snapshot){
+ if(!nrRegistered(cell))return null;
+ const nowFresh=report?.bler_age==null?!report?.stale:withinAge(report.bler_age,180);
+ const current=nowFresh?report?.parsed?.bler?.nr:null;
+ if(snapshot?.radio_epoch===cell.radio_epoch&&withinAge(snapshot?.age,NR_DISPLAY_MAX_AGE)&&
+    (!current||snapshot.updated>report.bler_updated))return snapshot;
+ return current;
 }
 function mobileSample(net,bootId){
  if(!net?.up||!net.interface||!bootId||![net.sample_ts,net.rx,net.tx].every(Number.isFinite))return null;
@@ -177,6 +198,7 @@ return view.extend({
         <div class="mud-r"><span class="mud-k">QCI</span><span class="mud-v" id="mud-qci">--</span></div>
         <div class="mud-r"><span class="mud-k">AMBR 下/上</span><span class="mud-v" id="mud-ambr">--</span></div>
       </div>
+      <p id="mud-nr-sample-note" class="mud-note" hidden></p>
     </div>
   </div>
 </div>
@@ -357,9 +379,11 @@ return view.extend({
  pair(a,b,unit=''){return text(a)+(a==null?'':unit)+' / '+text(b)+(b==null?'':unit);},
  recordDiagnostics(trigger){
   if(!this.diagnostics.enabled||this.disposed)return;
-  const cell=this.stock?.cell, info=this.stock?.status?.info, report=this.details?.radio_details;
+  const cell=this.stock?.cell, info=this.stock?.status?.info;
+  const report=this.details?.radio_details, scoped=report?.radio_epoch===cell?.radio_epoch?report:null;
   this.diagnostics.observe({trigger,rawCell:this.rawCell,cell,report,request:this.details?.radio_request,
-   display:this.display,current:stockCells.current(cell),pcc:activeNrPcc(cell,report?.radio_epoch===cell?.radio_epoch?report:null),
+   display:this.display,current:stockCells.current(cell),pcc:activeNrPcc(cell,scoped),
+   bler:activeNrBler(cell,scoped,this.stock?.nr_bler),
    wan:info?.wan,firmware:info?.fw,refreshing:this.stock?.refreshing});
  },
  async refresh(force=false){
@@ -484,7 +508,8 @@ return view.extend({
   const serving=current.find(r=>r.serving), sig=cell?.sig||{};
   const report=cell?.radio_epoch&&data.radio_details?.radio_epoch===cell.radio_epoch?data.radio_details:null;
   const radio=report?.parsed, carriers=radio?.carriers||[];
-  const hasNR=!!cell?.nr?.band&&(cell.nr.serving||current.some(r=>r.rat==='nr'));
+  const pcc=activeNrPcc(cell,report);
+  const hasNR=!!pcc||!!cell?.nr?.band&&(cell.nr.serving||current.some(r=>r.rat==='nr'));
   const rows=carriers.filter(r=>hasNR||(r.rat!=='nr'&&r.type!=='NR PCC'));
   if(hasNR&&!rows.some(r=>r.type==='NR PCC'))rows.unshift({type:'NR PCC'});
   const label=M.qLabel(sig.rsrp,sig.rsrq,sig.sinr),score=M.qScore(sig),color=M.qCol(label);
@@ -505,7 +530,6 @@ return view.extend({
   });
   this.paintField('metric-chips',sig.rsrp,()=>this.q('metric-chips').replaceChildren(
    ...[['',label],['RSRQ',sig.rsrq],['SINR',sig.sinr]].map(([k,v])=>E('span',{'class':'mud-tag'},k+' '+text(v)))));
-  const pcc=activeNrPcc(cell,report);
   const measuredMcs=(direction)=>pcc?.[direction+'_mcs']??cell?.nr?.[direction+'_mcs'];
   const metrics=rows.some(r=>r.dl_mcs!=null||r.ul_mcs!=null)||measuredMcs('dl')!=null||measuredMcs('ul')!=null||
    pcc?.dl_modulation_code!=null||pcc?.ul_modulation_code!=null;
@@ -520,12 +544,15 @@ return view.extend({
      E('span',{'class':'mud-v',title:primary&&key==='调制方式 下/上'?'调制名称按 MCS 推算，模组编码保留原值':null},val)]));
    }));
   });
-  const nrRegistered=cell?.health?.registered&&(hasNR||[11,13,18,19].includes(act));
-  const blerFresh=report?.bler_age==null?!report?.stale:report.bler_age>=0&&report.bler_age<=180;
-  const bler=nrRegistered&&blerFresh?radio?.bler?.nr:null;
-  this.q('bler-row').hidden=!nrRegistered&&!this.display.items.bler;
+  const registeredNr=nrRegistered(cell),bler=activeNrBler(cell,report,this.stock?.nr_bler);
+  this.q('bler-row').hidden=!registeredNr&&!this.display.items.bler;
   this.set('bler',bler?this.pair(bler.dl_raw,bler.ul_raw):null);
-  if(!nrRegistered&&this.display.clear.cell)this.q('bler-row').hidden=true;
+  if(!registeredNr&&this.display.clear.cell)this.q('bler-row').hidden=true;
+  const sampleNote=this.q('nr-sample-note');
+  const ago=age=>Math.floor(age/60)+' 分钟前';
+  sampleNote.textContent=[pcc?.retained_age!=null?'NR PCC 上次采样 '+ago(pcc.retained_age):null,
+   bler?.age>180?'NR BLER 上次采样 '+ago(bler.age):null].filter(Boolean).join(' · ');
+  sampleNote.hidden=!sampleNote.textContent;
   const qos=cell?.qos;
   this.set('qci',qos?.qci??'--');
   this.q('qci').title=qos?.cid!=null?'CID '+qos.cid+' · '+(qos.apn||''):'当前数据承载没有返回可确认的 QoS 等级';

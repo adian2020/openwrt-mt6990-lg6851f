@@ -195,6 +195,35 @@ printf('%J',{stale,other,fresh,jobs});
             f"/usr/bin/lg6851f-radio-collect --auto '{fresh['radio_epoch']}' >/dev/null 2>&1 </dev/null &"
         ])
 
+    def test_bootstrap_prefills_only_bounded_same_session_bler(self):
+        result = self.run_radio(r'''
+let now=time(),epoch=cell_context().epoch;
+let sample={sample_mono:monotonic(),boot_id:'test-boot',cell:{radio_epoch:epoch,cfun:1,reg:{act:11},health:{registered:1}}};
+let report={boot_id:sample.boot_id,radio_epoch:epoch,bler_updated:now-301,
+ parsed:{bler:{nr:{dl_raw:0,ul_raw:16}}},output:'raw modem response'};
+let path='/tmp/lg6851f-modem-radio-details.json';
+kick_sampler=()=>null;
+files[PANEL]=sprintf('%J',sample);
+files[path]=sprintf('%J',report);
+let recent=methods.bootstrap.call().nr_bler;
+files[path]=sprintf('%J',{...report,boot_id:'previous-boot'});
+let otherBoot=methods.bootstrap.call().nr_bler;
+files[path]=sprintf('%J',{...report,radio_epoch:'previous-session'});
+let otherRadio=methods.bootstrap.call().nr_bler;
+files[path]=sprintf('%J',{...report,bler_updated:now-901});
+let expired=methods.bootstrap.call().nr_bler;
+files[PANEL]=sprintf('%J',{...sample,cell:{...sample.cell,reg:{act:7}}});
+files[path]=sprintf('%J',report);
+let lte=methods.bootstrap.call().nr_bler;
+printf('%J',{recent,otherBoot,otherRadio,expired,lte,commands});
+''')
+        self.assertEqual((result['recent']['dl_raw'], result['recent']['ul_raw']), (0, 16))
+        self.assertGreaterEqual(result['recent']['age'], 301)
+        self.assertEqual(set(result['recent']), {'radio_epoch', 'updated', 'age', 'dl_raw', 'ul_raw'})
+        for state in ('otherBoot', 'otherRadio', 'expired', 'lte'):
+            self.assertIsNone(result[state])
+        self.assertEqual(result['commands'], [])
+
     def test_dashboard_tick_dispatches_the_bler_worker(self):
         result = self.run_radio(r'''
 let now=120;

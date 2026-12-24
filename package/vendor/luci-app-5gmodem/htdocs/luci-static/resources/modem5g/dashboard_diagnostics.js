@@ -200,7 +200,7 @@ Capture.prototype.request = function(name, state, error) {
   error: state === 'request_failed' ? requestFailure(error) : null };
 };
 
-Capture.prototype.observe = function({ trigger, rawCell, cell, report, request, display, current, pcc, wan, firmware, refreshing }) {
+Capture.prototype.observe = function({ trigger, rawCell, cell, report, request, display, current, pcc, bler, wan, firmware, refreshing }) {
  // A warm render may show placeholders before the first live snapshot returns.
  if (!this.enabled || document.hidden || !this.rpc.snapshot) return;
  const now = Date.now(), before = this.lastSample;
@@ -226,6 +226,7 @@ Capture.prototype.observe = function({ trigger, rawCell, cell, report, request, 
   current_cells: current.slice(0, 4).map(cellId), current_cell_count: current.length,
   mcs: pair({ dl_mcs: pcc?.dl_mcs ?? cell?.nr?.dl_mcs, ul_mcs: pcc?.ul_mcs ?? cell?.nr?.ul_mcs }),
   pcc_modulation_codes: { dl: number(pcc?.dl_modulation_code), ul: number(pcc?.ul_modulation_code) },
+  pcc_retained_age_s: number(pcc?.retained_age), nr_bler_prefill_age_s: number(bler?.age),
   bandwidth_mhz: number(cell?.ca?.dl_total_mhz ?? cell?.nr?.bw_mhz ?? measuredWidth),
   qci: number(qos?.qci), qci_kind: pick(qos?.kind, ['QCI', '5QI']), cid: number(qos?.cid),
   ambr_mbps: { dl: rateMbps(qos?.dl ?? (number(ambr?.dl?.bps) ?? NaN) / 1e6),
