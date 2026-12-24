@@ -1496,9 +1496,11 @@ function build_cell(display_only) {
 	let rsrq = health.signal_valid ? health.fast.sig?.rsrq : null;
 	let sinr = health.signal_valid ? health.fast.sig?.sinr : null;
 
-	let nr = null, lte = null, neigh = [];
+	let nr = null, lte = null, neigh = [], anr = null, alte = null;
 	if (length(cells) && index(['radio_off','not_registered','radio_switching'],health.reason)<0) {
 		for (let c in cells) {
+			if (c.rat == 'nr' && !anr && !lte_only) anr = c;
+			if (c.rat == 'lte' && !alte) alte = c;
 			push(neigh, {
 				rat: c.rat, band: c.band, arfcn: c.arfcn, pci: c.pci,
 				serving: c.serving ? 1 : 0,
@@ -1506,32 +1508,32 @@ function build_cell(display_only) {
 				retained: (c.sample_ts??cache.ecell_ts)<(cache.ecell_attempt_ts??cache.ecell_ts)
 			});
 		}
-		let anr = null, alte = null;
-		for (let c in cells) {
-			if (c.rat == 'nr' && !anr && !lte_only) anr = c;
-			if (c.rat == 'lte' && !alte) alte = c;
-		}
-		if (anr) nr = {
-			band: anr.band, arfcn: anr.arfcn, pci: anr.pci, serving: !!anr.serving,
-			rsrp: rsrp, rsrq: rsrq, sinr: sinr,
-			bw_mhz: phy?.bw_mhz ?? null, gnb: null, cid: null,
-			dl_mcs: phy?.tput?.dl_mcs ?? null, ul_mcs: phy?.tput?.ul_mcs ?? null,
-			/* this module has no AT getter for BLER; the only source is the
-			 * vendor's sample_nw tool, which busy-waits ~4 s of CPU per call */
-			dl_bler: null, ul_bler: null,
-			center_mhz: phy?.center_mhz ?? null, point_a_arfcn: phy?.point_a_arfcn ?? null
-		};
-		if (alte) lte = {
-			band: alte.band, earfcn: alte.arfcn, pci: alte.pci, serving: !!alte.serving,
-			rsrp: health.signal_valid && lte_serving ? rsrp : alte.rsrp,
-			rsrq: health.signal_valid && lte_serving ? rsrq : alte.rsrq,
-			sinr: health.signal_valid && lte_serving ? sinr : alte.sinr,
-			bw: null, enb: null, cid: null, tac: null, ca: null,
-			dl_mcs: lte_serving ? (phy?.tput?.dl_mcs ?? null) : null,
-			ul_mcs: lte_serving ? (phy?.tput?.ul_mcs ?? null) : null,
-			dl_bler: null, ul_bler: null
-		};
 	}
+	// A fresh CA read can identify the NR serving cell before ECELL recovers.
+	let primary = ca.carriers[0];
+	if (!anr && !lte_only && health.signal_valid && health.family == 'nr' &&
+	    ca.valid && ca.age <= SIGNAL_MAX_AGE && primary?.role == 'pcc' && primary.rat == 'nr')
+		anr = primary;
+	if (anr) nr = {
+		band: anr.band, arfcn: anr.arfcn, pci: anr.pci, serving: !!anr.serving,
+		rsrp: rsrp, rsrq: rsrq, sinr: sinr,
+		bw_mhz: phy?.bw_mhz ?? null, gnb: null, cid: null,
+		dl_mcs: phy?.tput?.dl_mcs ?? null, ul_mcs: phy?.tput?.ul_mcs ?? null,
+		/* this module has no AT getter for BLER; the only source is the
+		 * vendor's sample_nw tool, which busy-waits ~4 s of CPU per call */
+		dl_bler: null, ul_bler: null,
+		center_mhz: phy?.center_mhz ?? null, point_a_arfcn: phy?.point_a_arfcn ?? null
+	};
+	if (alte) lte = {
+		band: alte.band, earfcn: alte.arfcn, pci: alte.pci, serving: !!alte.serving,
+		rsrp: health.signal_valid && lte_serving ? rsrp : alte.rsrp,
+		rsrq: health.signal_valid && lte_serving ? rsrq : alte.rsrq,
+		sinr: health.signal_valid && lte_serving ? sinr : alte.sinr,
+		bw: null, enb: null, cid: null, tac: null, ca: null,
+		dl_mcs: lte_serving ? (phy?.tput?.dl_mcs ?? null) : null,
+		ul_mcs: lte_serving ? (phy?.tput?.ul_mcs ?? null) : null,
+		dl_bler: null, ul_bler: null
+	};
 
 	/* AMBR and QCI: what the network granted the default bearer */
 	let qos = null;

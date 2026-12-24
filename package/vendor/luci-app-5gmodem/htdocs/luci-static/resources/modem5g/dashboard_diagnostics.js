@@ -24,6 +24,19 @@ const firmwareRevision = value => typeof value === 'string' ? value.match(/\br\d
 const atQuery = query => query ? { rat: pick(query.rat, ['nr', 'lte']), code: number(query.stat),
  replied: flag(query.responded) } : null;
 
+function requestFailure(error) {
+ const message = typeof error?.message === 'string' ? error.message : '';
+ if (message === 'XHR request timed out') return { kind: 'timeout' };
+ if (message === 'XHR request aborted by browser') return { kind: 'browser_aborted' };
+ if (error?.name === 'SessionError') return { kind: 'session_expired' };
+ if (error?.name === 'RPCError') {
+  const code = / failed with (HTTP error|ubus code|error) (-?\d{1,5}):/.exec(message);
+  if (code) return { kind: { 'HTTP error': 'http', 'ubus code': 'ubus', error: 'jsonrpc' }[code[1]], code: +code[2] };
+  return { kind: 'rpc' };
+ }
+ return { kind: 'unknown' };
+}
+
 function cellId(row) {
  return row ? { rat: pick(row.rat, ['nr', 'lte']),
   band: typeof row.band === 'string' && /^\d{1,4}$/.test(row.band) ? Number(row.band) : number(row.band),
@@ -181,8 +194,10 @@ Capture.prototype.toggleCapture = function() {
  this.updateControls();
 };
 
-Capture.prototype.request = function(name, state) {
- this.rpc[name] = { state, at: Date.now() };
+Capture.prototype.request = function(name, state, error) {
+ const at = Date.now();
+ this.rpc[name] = { state, at, lastOk: state === 'ok' ? at : this.rpc[name]?.lastOk,
+  error: state === 'request_failed' ? requestFailure(error) : null };
 };
 
 Capture.prototype.observe = function({ trigger, rawCell, cell, report, request, display, current, pcc, wan, firmware, refreshing }) {
@@ -216,7 +231,10 @@ Capture.prototype.observe = function({ trigger, rawCell, cell, report, request, 
   ambr_mbps: { dl: rateMbps(qos?.dl ?? (number(ambr?.dl?.bps) ?? NaN) / 1e6),
    ul: rateMbps(qos?.ul ?? (number(ambr?.ul?.bps) ?? NaN) / 1e6) }
  };
- const rpc = Object.fromEntries(Object.entries(this.rpc).map(([name, call]) => [name, { state: call.state, age_s: seconds(now - call.at) }]));
+ const rpc = Object.fromEntries(Object.entries(this.rpc).map(([name, call]) => [name, {
+  state: call.state, age_s: seconds(now - call.at), last_ok_age_s: call.lastOk == null ? null : seconds(now - call.lastOk),
+  error: call.error
+ }]));
  const displayed = readDisplayed(this.root);
  const missing = missingFields(displayed, radio, details, inputs, rpc, mode === 'nr');
  const snapshot = {

@@ -29,8 +29,15 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
     window._=value=>value;
     window.deviceRequests=[];
     const baseclass={extend:x=>x},rpc={declare:spec=>async(...args)=>{
-     if(spec.method==='bootstrap'){deviceRequests.push(args);return structuredClone(window.stock);}
-     if(spec.method==='get_dashboard')return new Promise(resolve=>{window.resolveDetails=resolve;});
+     if(spec.method==='bootstrap'){
+      deviceRequests.push(args);if(window.snapshotError)throw window.snapshotError;
+      return structuredClone(window.stock);
+     }
+     if(spec.method==='get_dashboard'){
+      if(window.detailsError)throw window.detailsError;
+      if(window.detailsReply)return structuredClone(window.detailsReply);
+      return new Promise(resolve=>{window.resolveDetails=resolve;});
+     }
      if(spec.method==='get_status')return null;
      if(spec.method==='traffic_get'){
       if(args[0]!==true)throw Error('Dashboard must request only the ledger summary');
@@ -422,6 +429,29 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
     assert.equal(stored.events.at(-1).type,'pending');
     await page.getByRole('button',{name:'停止自动抓取',exact:true}).click();
     assert(await page.getByRole('button',{name:'下载日志',exact:true}).isEnabled());
+    await page.evaluate(()=>resolveDetails(logDetails));
+    await page.waitForFunction(()=>!vm.busy&&!vm.sampling);
+    const rpcRecovery=await page.evaluate(async()=>{
+     window.stock=structuredClone(logStock);
+     await vm.sample(true);
+     window.snapshotError=new Error('XHR request timed out');
+     window.detailsError=Object.assign(new Error('RPC call to luci.modem5g/get_dashboard failed with HTTP error 503: test-secret-address'),
+      {name:'RPCError'});
+     await vm.sample(true);
+     await vm.refresh(true);
+     const failed=structuredClone(vm.diagnostics.rpc);
+     vm.nextSnapshot=Date.now()+15000;
+     window.snapshotError=null;
+     window.detailsError=null;
+     window.detailsReply=logDetails;
+     const before=deviceRequests.length;
+     await vm.refresh(true);
+     return {failed,requests:deviceRequests.length-before};
+    });
+    assert.deepEqual(rpcRecovery.failed.snapshot.error,{kind:'timeout'});
+    assert(Number.isFinite(rpcRecovery.failed.snapshot.lastOk));
+    assert.deepEqual(rpcRecovery.failed.details.error,{kind:'http',code:503});
+    assert.equal(rpcRecovery.requests,1,'the first successful details call retries the snapshot during backoff');
     await page.evaluate(()=>vm.unload());
    }
    assert.deepEqual(errors,[]);await page.close();

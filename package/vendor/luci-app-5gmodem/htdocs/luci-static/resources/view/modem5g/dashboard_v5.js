@@ -265,6 +265,7 @@ return view.extend({
 </div><!-- /mud-body -->`;
   this.previous=null;this.history={rx:[],tx:[]};this.disposed=false;this.identShown=false;this.identity=null;
   this.details=data;this.traffic=null;this.stock=null;this.rawCell=null;this.nextDetails=0;this.nextSnapshot=0;this.snapshotFailures=0;
+  this.detailsFailed=false;
   this.lastRegistered=null;
   this.cellTable=this.root.querySelector('#fhd-neigh');
   this.detachThemes=[...this.root.querySelectorAll('.fhd-dashboard')].map(node=>stockTheme.attach(node));
@@ -364,7 +365,7 @@ return view.extend({
  async refresh(force=false){
   if(this.busy||this.disposed||document.hidden||(!force&&Date.now()<this.nextDetails))return;
   this.busy=true;
-  let outcome='request_failed';
+  let outcome='request_failed',failure;
   try{
    const data=await C.dashboard();
    if(this.disposed)return;
@@ -374,16 +375,21 @@ return view.extend({
     outcome='render_failed';this.details=data;this.paint(data);outcome='ok';
    }
    this.nextDetails=Date.now()+(data.initializing||data.collector_phase!=='complete'?2000:10000);
-  }catch(error){this.nextDetails=Date.now()+2000;}
+  }catch(error){failure=error;this.nextDetails=Date.now()+2000;}
   finally{
    this.busy=false;
-   if(!this.disposed){this.diagnostics.request('details',outcome);this.recordDiagnostics('details');}
+   if(!this.disposed){
+    const recovered=this.detailsFailed&&outcome==='ok';
+    this.detailsFailed=outcome==='request_failed';
+    this.diagnostics.request('details',outcome,failure);this.recordDiagnostics('details');
+    if(recovered&&this.snapshotFailures)this.sample(true);
+   }
   }
  },
  async sample(force=false){
   if(this.sampling||this.disposed||document.hidden||(!force&&Date.now()<this.nextSnapshot))return;
   this.sampling=true;
-  let outcome='request_failed';
+  let outcome='request_failed',failure;
   try{
    const stock=await bootstrap();
    if(this.disposed)return;
@@ -393,6 +399,7 @@ return view.extend({
    this.snapshotFailures=0;this.nextSnapshot=0;
   }catch(error){
    if(this.disposed)return;
+   failure=error;
    this.nextSnapshot=Date.now()+Math.min(15000,2000*2**Math.min(++this.snapshotFailures,3));
    if(this.display.radioExpired()){
     const cell={error:'no_response',health:{}};
@@ -402,7 +409,7 @@ return view.extend({
    else if(this.display.items.rsrp)this.display.pending.rsrp=true;
   }finally{
    this.sampling=false;
-   if(!this.disposed){this.diagnostics.request('snapshot',outcome);this.recordDiagnostics('snapshot');}
+   if(!this.disposed){this.diagnostics.request('snapshot',outcome,failure);this.recordDiagnostics('snapshot');}
   }
  },
  paintSnapshot(stock){

@@ -166,6 +166,35 @@ printf('%J',{delayed,jobs,commands});
             "/usr/bin/lg6851f-radio-collect --auto 'test-boot::0' >/dev/null 2>&1 </dev/null &"
         ])
 
+    def test_fresh_nr_pcc_can_start_bler_before_ecell_recovers(self):
+        result = self.run_radio(r'''
+let now=time();
+remember_radio(fast_radio());
+let scope=cell_context().scope;
+let nr={serving:1,role:'pcc',rat:'nr',band:78,pci:17,arfcn:633984,dl_mcs:1,ul_mcs:15};
+files[CACHE]=sprintf('%J',{radio_context:scope,ecell:[nr],ecell_ts:now-150});
+let ca={radio_context:scope,ts:now-70,carriers:[nr]};
+files[CA_CACHE]=sprintf('%J',ca);
+let stale=build_cell();
+files[CA_CACHE]=sprintf('%J',{...ca,radio_context:'other-radio',ts:now-7});
+let other=build_cell();
+files[CA_CACHE]=sprintf('%J',{...ca,ts:now-7});
+let fresh=build_cell();
+kick_radio_details(fresh,120);
+printf('%J',{stale,other,fresh,jobs});
+''', {"AT+CESQ": "+CESQ: 10,99,255,255,18,43,64,60,66", "AT+C5GREG?": "+C5GREG: 2,1"})
+        self.assertIsNone(result['stale']['nr'])
+        self.assertIsNone(result['other']['nr'])
+        fresh = result['fresh']
+        self.assertEqual(fresh['measurement']['state'], 'expired')
+        self.assertEqual(fresh['neigh'], [])
+        self.assertEqual((fresh['nr']['band'], fresh['nr']['arfcn'], fresh['nr']['pci']), (78, 633984, 17))
+        self.assertTrue(fresh['nr']['serving'])
+        self.assertEqual((fresh['ca']['carriers'][0]['dl_mcs'], fresh['ca']['carriers'][0]['ul_mcs']), (1, 15))
+        self.assertEqual(result['jobs'], [
+            f"/usr/bin/lg6851f-radio-collect --auto '{fresh['radio_epoch']}' >/dev/null 2>&1 </dev/null &"
+        ])
+
     def test_dashboard_tick_dispatches_the_bler_worker(self):
         result = self.run_radio(r'''
 let now=120;
