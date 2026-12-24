@@ -326,7 +326,10 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
      assert.equal(await page.locator('#mud-rsrp').textContent(),'未获取',stop);
      assert.equal(await cellRows.textContent(),'暂无服务小区测量数据',stop);
     }
-    await page.evaluate(async()=>{window.stock=structuredClone(logStock);await vm.sample(true);});
+    await page.evaluate(async()=>{
+     window.stock=structuredClone(logStock);stock.cell.ca.carriers[0].ul_mcs=12;
+     await vm.sample(true);
+    });
     assert(await page.getByRole('button',{name:'下载日志',exact:true}).isDisabled());
     await page.getByRole('button',{name:'开启自动抓取',exact:true}).click();
     assert.equal(await page.getByRole('button',{name:'停止自动抓取',exact:true}).getAttribute('aria-pressed'),'true');
@@ -336,16 +339,19 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
      await vm.sample(true);
     });
     const nrMetrics=page.locator('#mud-radio-metrics');
-    assert.match(await nrMetrics.textContent(),/QPSK \/ MCS 30（无法推算）/);
+    assert.match(await nrMetrics.textContent(),/QPSK \/ 16QAM/);
     assert.match(await nrMetrics.textContent(),/MCS 下\/上2 \/ 30/);
     assert(await page.getByRole('button',{name:'下载日志',exact:true}).isDisabled(),'a reported MCS outside the approximation is not lost data');
     await page.evaluate(async()=>{
      stock.cell.ca.carriers[0].ul_modulation_code=4;
      await vm.sample(true);
     });
-    assert.match(await nrMetrics.textContent(),/QPSK \/ 原始编码 4/);
+    assert.match(await nrMetrics.textContent(),/QPSK \/ 16QAM/);
+    assert.doesNotMatch(await nrMetrics.textContent(),/原始编码/);
     assert(await page.getByRole('button',{name:'下载日志',exact:true}).isDisabled());
-    await page.evaluate(()=>{window.logStock=structuredClone(stock);});
+    await page.evaluate(()=>{
+     window.logStock=structuredClone(stock);logStock.cell.ca.carriers[0].ul_mcs=12;
+    });
     await page.evaluate(async()=>{
      vm.unload();document.querySelector('main').replaceChildren(vm.render());
      if(!vm.diagnostics.enabled||vm.diagnostics.events.length)
@@ -475,6 +481,32 @@ const css=fs.readFileSync(path.join(root,'files/www/luci-static/aurora/main.css'
     assert.match(await nrMetrics.textContent(),/MCS 下\/上1 \/ 3/);
     assert.equal(await page.locator('#mud-bler').textContent(),'0 / 14');
     assert(await page.locator('#mud-nr-sample-note').isHidden());
+    const warmModulation=await page.evaluate(async()=>{
+     Object.assign(stock.cell.ca.carriers[0],{dl_mcs:12,ul_mcs:19});
+     await vm.sample(true);
+     const label=[...vm.q('radio-metrics').children].find(row=>row.querySelector('.mud-k').textContent==='NR PCC 调制方式 下/上');
+     label.querySelector('.mud-v').textContent='16QAM / 原始编码 3';
+     vm.display.remember('radio-metrics');
+     vm.unload();
+     stock.cell.nr.dl_mcs=null;stock.cell.nr.ul_mcs=null;
+     Object.assign(stock.cell.ca.carriers[0],{dl_mcs:null,ul_mcs:30,dl_modulation_code:1,ul_modulation_code:3});
+     document.querySelector('main').replaceChildren(vm.render(await vm.load()));
+     const prefill=vm.q('radio-metrics').textContent;
+     await vm.sample(true);
+     return {prefill,after:vm.q('radio-metrics').textContent};
+    });
+    assert.doesNotMatch(warmModulation.prefill,/原始编码/);
+    assert.match(warmModulation.after,/调制方式 下\/上16QAM \/ 64QAM/);
+    assert.match(warmModulation.after,/MCS 下\/上未获取 \/ 30/);
+    await page.evaluate(async()=>{stock.cell.ca.carriers[0].dl_mcs=0;await vm.sample(true);});
+    assert.match(await nrMetrics.textContent(),/NR PCC 调制方式 下\/上QPSK \/ 64QAM/);
+    await page.evaluate(async()=>{
+     stock.cell.nr.pci=45;stock.cell.ca.carriers[0].pci=45;
+     stock.cell.ca.carriers[0].dl_mcs=null;
+     await vm.sample(true);
+    });
+    assert.match(await nrMetrics.textContent(),/NR PCC 调制方式 下\/上未获取 \/ 未获取/);
+    assert.doesNotMatch(await nrMetrics.textContent(),/原始编码/);
     await page.evaluate(async()=>{
      vm.unload();localStorage.clear();
      stock.cell.nr=null;stock.cell.ca.age=901;stock.nr_bler.radio_epoch='other-session';

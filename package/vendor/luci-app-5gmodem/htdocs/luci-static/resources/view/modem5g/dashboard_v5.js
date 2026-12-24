@@ -14,6 +14,9 @@
 'require lg6851f.dashboard_cache_v20261022_44 as displayStore';
 // 布局取自 MU300（MIT），数据与控制只接 MT6990 既有接口。
 const NR_DISPLAY_MAX_AGE=15*60;
+const NR_MODULATION_KEY='lg6851f.dashboard.nr-modulation.v1';
+const NR_MODULATION_LABELS=['QPSK','16QAM','64QAM'];
+const NR_MODULATION_ROW='NR PCC 调制方式 下/上';
 const displayOptions={
  key:'lg6851f.dashboard.mud.display.v1',prefix:'mud-',preserveClass:true,
  prefillRadio:'rat bars op rsrp metric-chips cellline radio-metrics bw qci ambr reg roaming bler'.split(' '),
@@ -72,7 +75,9 @@ function activeNrPcc(cell,report){
  const fresh=withinAge(age,60)?native:null;
  const retained=!fresh&&!sampled&&nr?.dl_mcs==null&&nr?.ul_mcs==null?native:null;
  if(!fresh&&!sampled&&!retained)return null;
+ const primary=fresh??sampled??retained;
  return {
+  arfcn:primary.arfcn,pci:primary.pci,
   dl_mcs:fresh?.dl_mcs??sampled?.dl_mcs??retained?.dl_mcs,ul_mcs:fresh?.ul_mcs??sampled?.ul_mcs??retained?.ul_mcs,
   dl_modulation_code:fresh?.dl_modulation_code??sampled?.dl_modulation_code??retained?.dl_modulation_code,
   ul_modulation_code:fresh?.ul_modulation_code??sampled?.ul_modulation_code??retained?.ul_modulation_code,
@@ -92,13 +97,12 @@ function mobileSample(net,bootId){
  if(!net?.up||!net.interface||!bootId||![net.sample_ts,net.rx,net.tx].every(Number.isFinite))return null;
  return {device:net.interface,boot_id:bootId,at:net.sample_ts,rx:net.rx,tx:net.tx};
 }
-function nrModulation(mcs, code){
- const validIndex=mcs!=null&&mcs!==''&&Number.isInteger(Number(mcs))&&mcs>=0&&mcs<=31;
- if(validIndex&&mcs<=28)return mcs<=9?'QPSK':mcs<=16?'16QAM':'64QAM';
- // The current MCS approximation cannot decode these indices. Keep any
- // vendor enum as a code until its meaning is confirmed for this modem.
- if(Number.isInteger(code)&&code>=0&&code<255)return '原始编码 '+code;
- return validIndex?'MCS '+mcs+'（无法推算）':'--';
+function nrModulation(mcs){
+ if(mcs==null||mcs===''||!Number.isInteger(Number(mcs))||mcs<0||mcs>28)return null;
+ return mcs<=9?'QPSK':mcs<=16?'16QAM':'64QAM';
+}
+function readNrModulation(){
+ try{return JSON.parse(sessionStorage.getItem(NR_MODULATION_KEY));}catch(error){return null;}
 }
 const bandLabel=row=>(row.rat==='nr'?'NR n':'LTE B')+(row.band??'--');
 const action=rpc.declare({object:'luci.modem5g',method:'dashboard_action',params:['operation'],nobatch:true,expect:{'':{}}});
@@ -289,11 +293,20 @@ return view.extend({
   this.details=data;this.traffic=null;this.stock=null;this.rawCell=null;this.nextDetails=0;this.nextSnapshot=0;this.snapshotFailures=0;
   this.detailsFailed=false;
   this.lastRegistered=null;
+  this.lastNrModulation=readNrModulation();
   this.cellTable=this.root.querySelector('#fhd-neigh');
   this.detachThemes=[...this.root.querySelectorAll('.fhd-dashboard')].map(node=>stockTheme.attach(node));
   this.root.querySelector('.mud-hero-meta').append(E('span',{'class':'mud-chip',title:'单 SIM，使用 modem5g 数据接口'},'当前 SIM'));
   this.fanVisual=F.create();this.q('fan-visual').append(this.fanVisual);
   this.display=displayStore.create(this.root,displayOptions);
+  // Older firmware may have stored a row containing vendor codes in the browser.
+  for(const row of this.q('radio-metrics').children){
+   if(row.querySelector('.mud-k')?.textContent!==NR_MODULATION_ROW)continue;
+   const value=row.querySelector('.mud-v');
+   if(!value)continue;
+   const labels=value.textContent.split(' / ').map(label=>text(NR_MODULATION_LABELS.includes(label)?label:null)).join(' / ');
+   if(value.textContent!==labels)value.textContent=labels;
+  }
   this.diagnostics=diagnostics.create(this.root);
   this.diagnostics.toggle.onclick=()=>{
    this.diagnostics.toggleCapture();
@@ -377,6 +390,24 @@ return view.extend({
   this.paintField(id,value,()=>{if(el.textContent!==shown)el.textContent=shown;});
  },
  pair(a,b,unit=''){return text(a)+(a==null?'':unit)+' / '+text(b)+(b==null?'':unit);},
+ nrPccModulation(cell,pcc,dlMcs,ulMcs){
+  const primary=cell?.nr?.serving?cell.nr:pcc;
+  const scoped=nrRegistered(cell)&&cell.cfun!==4&&cell.radio_epoch&&Number.isInteger(primary?.arfcn)&&Number.isInteger(primary?.pci);
+  const scope=scoped?JSON.stringify([cell.radio_epoch,primary.arfcn,primary.pci]):null;
+  const saved=this.lastNrModulation;
+  if(scope&&saved&&saved.scope!==scope)this.display.forget('radio-metrics');
+  const prior=scope&&saved?.scope===scope&&!this.display.clear.cell?saved:null;
+  const fallback=label=>NR_MODULATION_LABELS.includes(label)?label:null;
+  const dl=nrModulation(dlMcs)??fallback(prior?.dl),ul=nrModulation(ulMcs)??fallback(prior?.ul);
+  if(scope&&(scope!==saved?.scope||dl!==saved?.dl||ul!==saved?.ul)){
+   this.lastNrModulation={scope,dl,ul};
+   try{sessionStorage.setItem(NR_MODULATION_KEY,JSON.stringify(this.lastNrModulation));}catch(error){}
+  }else if(!scope&&saved&&(this.display.clear.cell||cell?.reg?.act===7||cell?.cfun===4)){
+   this.lastNrModulation=null;
+   try{sessionStorage.removeItem(NR_MODULATION_KEY);}catch(error){}
+  }
+  return {dl,ul};
+ },
  recordDiagnostics(trigger){
   if(!this.diagnostics.enabled||this.disposed)return;
   const cell=this.stock?.cell, info=this.stock?.status?.info;
@@ -531,17 +562,19 @@ return view.extend({
   this.paintField('metric-chips',sig.rsrp,()=>this.q('metric-chips').replaceChildren(
    ...[['',label],['RSRQ',sig.rsrq],['SINR',sig.sinr]].map(([k,v])=>E('span',{'class':'mud-tag'},k+' '+text(v)))));
   const measuredMcs=(direction)=>pcc?.[direction+'_mcs']??cell?.nr?.[direction+'_mcs'];
-  const metrics=rows.some(r=>r.dl_mcs!=null||r.ul_mcs!=null)||measuredMcs('dl')!=null||measuredMcs('ul')!=null||
-   pcc?.dl_modulation_code!=null||pcc?.ul_modulation_code!=null;
+  const dlMcs=measuredMcs('dl'),ulMcs=measuredMcs('ul');
+  const nrMod=this.nrPccModulation(cell,pcc,dlMcs,ulMcs);
+  const metrics=rows.some(r=>r.dl_mcs!=null||r.ul_mcs!=null)||dlMcs!=null||ulMcs!=null||
+   nrMod.dl!=null||nrMod.ul!=null||pcc?.dl_modulation_code!=null||pcc?.ul_modulation_code!=null;
   this.paintField('radio-metrics',metrics?'metrics':null,()=>{
    this.q('radio-metrics').replaceChildren(...(rows.length?rows:[{}]).flatMap(r=>{
    const primary=r.type==='NR PCC';
-   const dl=primary?measuredMcs('dl'):r.dl_mcs,ul=primary?measuredMcs('ul'):r.ul_mcs;
-   const modulation=primary?nrModulation(dl,pcc?.dl_modulation_code)+' / '+nrModulation(ul,pcc?.ul_modulation_code):
+   const dl=primary?dlMcs:r.dl_mcs,ul=primary?ulMcs:r.ul_mcs;
+   const modulation=primary?this.pair(nrMod.dl,nrMod.ul):
     this.pair(r.dl_modulation_code,r.ul_modulation_code)+(r.type?'（原始编码）':'');
    return [['调制方式 下/上',modulation],['MCS 下/上',this.pair(dl,ul)]].map(([key,val])=>
     E('div',{'class':'mud-r'},[E('span',{'class':'mud-k'},(r.type?r.type+' ':'')+key),
-     E('span',{'class':'mud-v',title:primary&&key==='调制方式 下/上'?'调制名称按 MCS 推算，模组编码保留原值':null},val)]));
+     E('span',{'class':'mud-v',title:primary&&key==='调制方式 下/上'?'按 MCS 推算，缺值时沿用同一小区上次推算':null},val)]));
    }));
   });
   const registeredNr=nrRegistered(cell),bler=activeNrBler(cell,report,this.stock?.nr_bler);
